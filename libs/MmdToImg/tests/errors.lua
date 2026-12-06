@@ -292,8 +292,10 @@ local ok, err = pcall(function()
 		inline.setup(plugin, e2e_opts, vim.uv.cwd(), backend)
 
 		local md = { "# Culprit & Current PLAN.md Diagrams", "" }
+		local diagram_by_pos = {}
 		for _, d in ipairs(diagrams) do
 			md[#md + 1] = "```mermaid"
+			diagram_by_pos[#md + 1] = d.name
 			vim.list_extend(md, vim.split(d.content, "\n", { plain = true }))
 			md[#md + 1] = "```"
 			md[#md + 1] = ""
@@ -315,13 +317,14 @@ local ok, err = pcall(function()
 
 		-- Assert
 		assert(#read_error_lines(buf) == 0, "Valid diagrams must produce zero error extmarks")
-		for idx, p in ipairs(placements) do
+		for _, p in ipairs(placements) do
 			local valid, w, h = outputs.valid_png(p.src)
 			assert(valid and w > 0 and h > 0, "Rendered PNG must be valid: " .. p.src)
 			local base = p.src:gsub("%.%a+%.png$", "")
 			created_cache_bases[base] = true
 			local stat = assert(vim.uv.fs_stat(p.src))
-			print(string.format("E2E VALID [%s]: %dx%d (%d bytes) -> %s", diagrams[idx].name, w, h, stat.size, p.src))
+			local name = assert(diagram_by_pos[p.opts.pos[1]], "Unexpected placement row: " .. tostring(p.opts.pos[1]))
+			print(string.format("E2E VALID [%s]: %dx%d (%d bytes) -> %s", name, w, h, stat.size, p.src))
 		end
 
 		-- Given genuinely invalid Mermaid (real mmdc E2E) --------------------------

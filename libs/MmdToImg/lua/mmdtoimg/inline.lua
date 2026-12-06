@@ -39,6 +39,7 @@ function M.format_error(err)
 end
 
 local function show_error(buf, block, error_lines)
+	vim.api.nvim_set_hl(0, "MmdToImgError", { default = true, link = "DiagnosticError" })
 	local virt_lines = {}
 	for idx, text in ipairs(error_lines) do
 		local prefix = idx == 1 and "! " or "  "
