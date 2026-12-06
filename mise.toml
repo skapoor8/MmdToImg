@@ -8,3 +8,18 @@ _.path = ["{{config_root}}/bin"]
 
 [monorepo]
 config_roots = ["apps/*", "libs/*"]
+
+[tasks."e2e:install"]
+description = "Install E2E test dependencies"
+dir = "{{config_root}}/e2e"
+run = "pnpm install --frozen-lockfile || pnpm install"
+
+[tasks."e2e:typecheck"]
+description = "Typecheck E2E test suite"
+dir = "{{config_root}}/e2e"
+run = "pnpm run typecheck"
+
+[tasks."e2e:test"]
+description = "Run embedded-Neovim TypeScript E2E suite"
+dir = "{{config_root}}/e2e"
+run = "pnpm run test"
