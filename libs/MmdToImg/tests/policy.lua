@@ -29,12 +29,15 @@ local backend = {
 		end,
 	},
 }
+local minimal_png = "\137PNG\r\n\26\n\0\0\0\13IHDR\0\0\0\1\0\0\0\1"
 local fake = {
 	render = function(path, cb)
 		local base = path:gsub("%.mmd$", "")
 		paths[base] = true
 		for _, variant in ipairs({ "light", "dark" }) do
-			vim.fn.writefile({ "fixture" }, base .. "." .. variant .. ".png")
+			local fd = assert(io.open(base .. "." .. variant .. ".png", "wb"))
+			fd:write(minimal_png)
+			fd:close()
 		end
 		cb()
 	end,

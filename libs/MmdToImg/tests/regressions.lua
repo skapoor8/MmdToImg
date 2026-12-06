@@ -7,13 +7,23 @@ vim.notify = function() end
 local source = temp .. "/diagram.mmd"
 vim.fn.writefile({ "OLD" }, source)
 local inputs = {}
+local minimal_png = "\137PNG\r\n\26\n\0\0\0\13IHDR\0\0\0\1\0\0\0\1"
+local function write_bytes(path, bytes)
+	local fd = assert(io.open(path, "wb"))
+	fd:write(bytes)
+	fd:close()
+end
 local fixture =
 	[[<svg id="my-svg" viewBox="0 0 10 10" aria-labelledby="title desc"><title id="title">Title</title><desc id="desc">Desc</desc><style>#my-svg #actor0 { fill: #abcdef; }</style><defs><marker id="marker0"/></defs><g id="actor0" marker-end="url(#marker0)"><use href="#actor0"/><use xlink:href="#actor0"/></g></svg>]]
 vim.system = function(args, _, callback)
 	inputs[#inputs + 1] = table.concat(vim.fn.readfile(args[3]), "\n")
 	local config = vim.json.decode(table.concat(vim.fn.readfile(args[7]), "\n"))
 	assert(config.theme == "base")
-	vim.fn.writefile({ args[5]:match("%.svg$") and fixture or inputs[#inputs] }, args[5])
+	if args[5]:match("%.svg$") then
+		vim.fn.writefile({ fixture }, args[5])
+	else
+		write_bytes(args[5], minimal_png .. inputs[#inputs])
+	end
 	if #inputs == 1 then
 		vim.fn.writefile({ "NEW" }, source)
 	end
@@ -51,7 +61,11 @@ local ok, err = pcall(function()
 	local staging = temp .. "/staging"
 	vim.fn.mkdir(staging, "p")
 	for _, file in ipairs({ "light.png", "dark.png", "combined.svg" }) do
-		vim.fn.writefile({ "REPLACEMENT" }, staging .. "/" .. file)
+		if file:match("%.png$") then
+			write_bytes(staging .. "/" .. file, minimal_png .. "REPLACEMENT")
+		else
+			vim.fn.writefile({ "REPLACEMENT" }, staging .. "/" .. file)
+		end
 	end
 	local function contents()
 		local result = {}

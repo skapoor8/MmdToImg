@@ -31,13 +31,16 @@ local backend = {
 	},
 }
 package.loaded.snacks = { did_setup = true, config = { image = {} }, image = backend }
+local minimal_png = "\137PNG\r\n\26\n\0\0\0\13IHDR\0\0\0\1\0\0\0\1"
 plugin.render = function(path, cb, settings)
 	renders = renders + 1
 	assert(settings.themes, "Cache key and rendering must share a settings snapshot")
 	local base = path:gsub("%.mmd$", "")
 	paths[base] = true
 	for _, variant in ipairs({ "light", "dark" }) do
-		vim.fn.writefile({ "fixture" }, base .. "." .. variant .. ".png")
+		local fd = assert(io.open(base .. "." .. variant .. ".png", "wb"))
+		fd:write(minimal_png)
+		fd:close()
 	end
 	cb()
 end
