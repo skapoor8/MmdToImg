@@ -112,6 +112,8 @@ describe('Given a Markdown buffer with an inline Mermaid fence', () => {
         const svg = readFileSync(`${base}.svg`, 'utf8')
         expect(dark.valid && dark.width > 0 && dark.height > 0).toBe(true)
         expect(light.valid && light.width > 0 && light.height > 0).toBe(true)
+        expect(Math.max(dark.width, dark.height)).toBeLessThanOrEqual(2400)
+        expect(dark.width * dark.height * 4).toBeLessThanOrEqual(12 * 1024 * 1024)
         expect(svg).toContain('prefers-color-scheme: dark')
       }
     })
@@ -212,6 +214,8 @@ describe('Given a Markdown buffer with an inline Mermaid fence', () => {
       for (const d of diagrams) {
         expect(d.dark.valid && d.dark.width > 0 && d.dark.height > 0).toBe(true)
         expect(d.light.valid && d.light.width > 0 && d.light.height > 0).toBe(true)
+        expect(Math.max(d.dark.width, d.dark.height)).toBeLessThanOrEqual(2400)
+        expect(d.dark.width * d.dark.height * 4).toBeLessThanOrEqual(12 * 1024 * 1024)
       }
     })
 

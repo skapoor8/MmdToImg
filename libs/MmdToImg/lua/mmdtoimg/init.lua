@@ -8,6 +8,8 @@ local options = {
 	inline_mermaid = true,
 	theme = "default",
 	scale = 2,
+	max_png_rgba = 12 * 1024 * 1024,
+	max_png_dimension = 2400,
 	timeout = 120000,
 }
 local pending, queue, active = {}, {}, false
@@ -18,6 +20,29 @@ end
 
 function M.settings()
 	return require("mmdtoimg.theme").snapshot(options, plugin_dir)
+end
+
+-- Clamp PNG scale for tall/wide diagrams so decoded RGBA fits terminal image limits.
+function M.png_scale(width, height, scale, max_rgba, max_dim)
+	local effective = scale or 2
+	if not width or not height or width <= 0 or height <= 0 then
+		return effective
+	end
+	local base_w = math.min(width, 800)
+	local base_h = height * (base_w / width)
+	if max_dim and max_dim > 0 then
+		local max_side = math.max(base_w, base_h)
+		if max_side * effective > max_dim then
+			effective = math.min(effective, max_dim / max_side)
+		end
+	end
+	if max_rgba and max_rgba > 0 then
+		local base_rgba = base_w * base_h * 4
+		if base_rgba * effective * effective > max_rgba then
+			effective = math.min(effective, math.sqrt(max_rgba / base_rgba))
+		end
+	end
+	return math.max(0.5, math.floor(effective * 100) / 100)
 end
 
 function M.refresh()
@@ -109,7 +134,28 @@ local function render(job, finish)
 		end
 		finish(err)
 	end
-	local commands = {}
+	local svg_commands = {}
+	local png_added = false
+	local function make_args(theme, ext, scale)
+		local args = {
+			settings.command,
+			"-i",
+			temp .. "/source.mmd",
+			"-o",
+			temp .. "/" .. theme .. "." .. ext,
+			"-c",
+			temp .. "/" .. theme .. ".json",
+			"-b",
+			settings.themes[theme].background,
+		}
+		if settings.puppeteer then
+			vim.list_extend(args, { "-p", temp .. "/puppeteer.json" })
+		end
+		if ext == "png" then
+			vim.list_extend(args, { "-s", tostring(scale) })
+		end
+		return args
+	end
 	local prepared, prepare_err = pcall(function()
 		vim.fn.mkdir(temp, "p")
 		assert(uv.fs_copyfile(job.path, temp .. "/source.mmd"))
@@ -119,33 +165,37 @@ local function render(job, finish)
 		for _, theme in ipairs({ "light", "dark" }) do
 			local config = temp .. "/" .. theme .. ".json"
 			vim.fn.writefile({ vim.json.encode(settings.themes[theme].config) }, config)
-			for _, ext in ipairs({ "png", "svg" }) do
-				local args = {
-					settings.command,
-					"-i",
-					temp .. "/source.mmd",
-					"-o",
-					temp .. "/" .. theme .. "." .. ext,
-					"-c",
-					config,
-					"-b",
-					settings.themes[theme].background,
-				}
-				if settings.puppeteer then
-					vim.list_extend(args, { "-p", temp .. "/puppeteer.json" })
-				end
-				if ext == "png" then
-					vim.list_extend(args, { "-s", tostring(settings.scale) })
-				end
-				commands[#commands + 1] = args
-			end
+			svg_commands[#svg_commands + 1] = make_args(theme, "svg")
 		end
 	end)
 	if not prepared then
 		done(tostring(prepare_err))
 		return
 	end
+	local commands = svg_commands
 	local function step(index)
+		if index > #commands and not png_added then
+			png_added = true
+			local ok, err = pcall(function()
+				local light_svg = read(temp .. "/light.svg")
+				local viewbox = light_svg:match('viewBox="([^"]+)"')
+				local dims = viewbox and vim.split(viewbox, "%s+", { trimempty = true }) or {}
+				local png_scale = M.png_scale(
+					tonumber(dims[3]),
+					tonumber(dims[4]),
+					settings.scale,
+					settings.max_png_rgba,
+					settings.max_png_dimension
+				)
+				for _, theme in ipairs({ "light", "dark" }) do
+					commands[#commands + 1] = make_args(theme, "png", png_scale)
+				end
+			end)
+			if not ok then
+				done(tostring(err))
+				return
+			end
+		end
 		if index > #commands then
 			local ok, err = pcall(function()
 				vim.fn.writefile(

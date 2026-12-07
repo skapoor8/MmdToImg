@@ -35,6 +35,20 @@ end
 local minimal_png = "\137PNG\r\n\26\n\0\0\0\13IHDR\0\0\0\2\0\0\0\3"
 
 local ok, err = pcall(function()
+	-- Given PNG scale clamping for terminal image limits ------------------------
+	do
+		local plugin = require("mmdtoimg")
+		-- Small diagram retains full configured scale
+		assert(plugin.png_scale(400, 200, 2, 12 * 1024 * 1024, 2400) == 2, "Small diagrams must keep full scale")
+		-- Tall PLAN.md diagram-1 (861x2077) clamps below 2400px height and 12 MiB RGBA
+		local clamped = plugin.png_scale(861, 2077, 2, 12 * 1024 * 1024, 2400)
+		local est_w = 800 * clamped
+		local est_h = (2077 * (800 / 861)) * clamped
+		assert(clamped < 2 and clamped >= 1, "Tall diagram must clamp scale cleanly (got " .. clamped .. ")")
+		assert(est_h <= 2400, "Clamped height must stay within max_png_dimension")
+		assert(est_w * est_h * 4 <= 12 * 1024 * 1024, "Clamped RGBA size must stay within max_png_rgba")
+	end
+
 	-- Given PNG output validation ------------------------------------------------
 	do
 		-- Arrange

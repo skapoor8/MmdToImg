@@ -89,9 +89,11 @@ function M.key(content, settings)
 		content = content,
 		command = settings.command,
 		scale = settings.scale,
+		max_png_rgba = settings.max_png_rgba,
+		max_png_dimension = settings.max_png_dimension,
 		themes = settings.themes,
 		puppeteer = settings.puppeteer,
-		version = "inline-v3",
+		version = "inline-v4",
 	}))
 end
 return M
