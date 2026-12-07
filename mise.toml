@@ -25,25 +25,7 @@ dir = "{{config_root}}/e2e"
 run = "pnpm run test"
 
 [tasks."install:local"]
-description = "Link this local checkout into lazy.nvim for live testing"
-run = """
-set -euo pipefail
-TARGET="${XDG_DATA_HOME:-$HOME/.local/share}/nvim/lazy/MmdToImg"
-BACKUP="${TARGET}.remote-backup"
-mkdir -p "$(dirname "$TARGET")"
-if [ -L "$TARGET" ]; then
-  rm "$TARGET"
-elif [ -e "$TARGET" ]; then
-  rm -rf "$BACKUP"
-  mv "$TARGET" "$BACKUP"
-fi
-ln -s "{{config_root}}" "$TARGET"
-echo "Linked $TARGET -> {{config_root}}"
-echo "Restart Neovim to load the local MmdToImg build."
-"""
-
-[tasks."install:latest"]
-description = "Restore remote MmdToImg in lazy.nvim and sync latest"
+description = "Switch lazy.nvim to load MmdToImg from this local checkout"
 run = """
 set -euo pipefail
 TARGET="${XDG_DATA_HOME:-$HOME/.local/share}/nvim/lazy/MmdToImg"
@@ -54,7 +36,36 @@ fi
 if [ -e "$BACKUP" ] && [ ! -e "$TARGET" ]; then
   mv "$BACKUP" "$TARGET"
 fi
+OVERRIDE="${XDG_CONFIG_HOME:-$HOME/.config}/nvim/lua/plugins/zzz-mmdtoimg-local.lua"
+mkdir -p "$(dirname "$OVERRIDE")"
+cat > "$OVERRIDE" <<'EOF'
+return {
+  {
+    "skapoor8/MmdToImg",
+    name = "MmdToImg",
+    dir = "{{config_root}}",
+  },
+}
+EOF
+echo "Wrote local lazy.nvim override: $OVERRIDE -> {{config_root}}"
+echo "Restart Neovim to load the local MmdToImg build."
+"""
+
+[tasks."install:latest"]
+description = "Remove local lazy.nvim override and sync latest remote MmdToImg"
+run = """
+set -euo pipefail
+TARGET="${XDG_DATA_HOME:-$HOME/.local/share}/nvim/lazy/MmdToImg"
+BACKUP="${TARGET}.remote-backup"
+if [ -L "$TARGET" ]; then
+  rm "$TARGET"
+fi
+if [ -e "$BACKUP" ] && [ ! -e "$TARGET" ]; then
+  mv "$BACKUP" "$TARGET"
+fi
+OVERRIDE="${XDG_CONFIG_HOME:-$HOME/.config}/nvim/lua/plugins/zzz-mmdtoimg-local.lua"
+rm -f "$OVERRIDE"
 nvim --headless "+Lazy! sync MmdToImg" +qa
-echo "Synced latest remote MmdToImg in lazy.nvim."
+echo "Removed local override and synced latest remote MmdToImg."
 echo "Restart Neovim to load the remote build."
 """
