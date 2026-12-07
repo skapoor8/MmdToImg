@@ -7,6 +7,48 @@ local rendering = {}
 local generation = 0
 local attached = false
 local fences_ns = vim.api.nvim_create_namespace("mmdtoimg.fences")
+local errors_ns = vim.api.nvim_create_namespace("mmdtoimg.errors")
+local render_errors = {}
+vim.api.nvim_set_hl(0, "MmdToImgError", { default = true, link = "DiagnosticError" })
+
+-- Extract concise error lines and strip noisy Puppeteer/JS stack frames.
+function M.format_error(err)
+	local details = {}
+	for _, raw in ipairs(vim.split(tostring(err or ""), "\n", { plain = true })) do
+		local trimmed = vim.trim(raw)
+		if
+			trimmed ~= ""
+			and trimmed ~= "Generating single mermaid chart"
+			and not raw:match("^%s+at%s")
+			and not trimmed:match("^Parser%.parseError%s*%(")
+			and not trimmed:match("^Parser%.parse%s*%(")
+		then
+			details[#details + 1] = raw:gsub("%s+$", "")
+			if #details == 6 then
+				break
+			end
+		end
+	end
+	local lines = { "MmdToImg: Mermaid render failed" }
+	if #details == 0 then
+		lines[2] = "Unknown render error"
+	else
+		vim.list_extend(lines, details)
+	end
+	return lines
+end
+
+local function show_error(buf, block, error_lines)
+	vim.api.nvim_set_hl(0, "MmdToImgError", { default = true, link = "DiagnosticError" })
+	local virt_lines = {}
+	for idx, text in ipairs(error_lines) do
+		local prefix = idx == 1 and "! " or "  "
+		virt_lines[idx] = { { prefix .. text, "MmdToImgError" } }
+	end
+	vim.api.nvim_buf_set_extmark(buf, errors_ns, block.last - 1, 0, {
+		virt_lines = virt_lines,
+	})
+end
 
 -- Parse fences without requiring Treesitter, and ignore examples inside other fences.
 function M.blocks(lines)
@@ -75,7 +117,12 @@ local function clear(buf)
 	local state = states[buf]
 	if state then
 		for _, placement in ipairs(state.placements) do
+			local img = placement.img
 			placement:close()
+			-- Snacks deletes the terminal image on last placement close without clearing img.sent.
+			if img and img.sent and (not img.placements or next(img.placements) == nil) then
+				img.sent = false
+			end
 		end
 		for win, saved in pairs(state.windows) do
 			if vim.api.nvim_win_is_valid(win) then
@@ -89,6 +136,7 @@ local function clear(buf)
 		end
 		if vim.api.nvim_buf_is_valid(buf) then
 			vim.api.nvim_buf_clear_namespace(buf, fences_ns, 0, -1)
+			vim.api.nvim_buf_clear_namespace(buf, errors_ns, 0, -1)
 		end
 	end
 	states[buf] = nil
@@ -155,13 +203,14 @@ function M.update(buf)
 	local width, height = M.bounds(buf)
 	local signature = vim.inspect({ tick, wins, width, height, visible_source, vim.o.background, M.key("", snapshot) })
 	-- Keep extmarks and virtual rows stable while scrolling or revisiting a buffer.
-	if previous and not previous.failed and previous.signature == signature then
+	if previous and previous.signature == signature then
 		return
 	end
 	clear(buf)
 	local state =
 		{ placements = {}, windows = {}, blocks = blocks, editing = visible_source, tick = tick, signature = signature }
 	states[buf] = state
+	local outputs = require("mmdtoimg.outputs")
 	for index, block in ipairs(blocks) do
 		if block.last > block.first + 1 then
 			local key = M.key(block.content, snapshot)
@@ -170,10 +219,20 @@ function M.update(buf)
 			local base = dir .. "/" .. key
 			local theme = vim.o.background
 			local function display(err)
-				if err and states[buf] == state then
-					state.failed = true
+				if err then
+					local formatted = type(err) == "table" and err or M.format_error(err)
+					render_errors[key] = formatted
+					if states[buf] ~= state or not vim.api.nvim_buf_is_valid(buf) or state.editing[index] then
+						return
+					end
+					if tick ~= vim.api.nvim_buf_get_changedtick(buf) or theme ~= vim.o.background then
+						return
+					end
+					show_error(buf, block, formatted)
+					return
 				end
-				if err or states[buf] ~= state or not vim.api.nvim_buf_is_valid(buf) or state.editing[index] then
+				render_errors[key] = nil
+				if states[buf] ~= state or not vim.api.nvim_buf_is_valid(buf) or state.editing[index] then
 					return
 				end
 				if tick ~= vim.api.nvim_buf_get_changedtick(buf) or theme ~= vim.o.background then
@@ -213,8 +272,10 @@ function M.update(buf)
 				})
 				state.placements[#state.placements + 1] = placement
 			end
-			if vim.fn.filereadable(base .. ".light.png") == 1 and vim.fn.filereadable(base .. ".dark.png") == 1 then
+			if outputs.valid_png(base .. ".light.png") and outputs.valid_png(base .. ".dark.png") then
 				display()
+			elseif render_errors[key] then
+				display(render_errors[key])
 			else
 				if vim.fn.filereadable(base .. ".mmd") == 0 then
 					vim.fn.writefile(vim.split(block.content, "\n"), base .. ".mmd")
@@ -240,6 +301,7 @@ function M.stop()
 	enabled = false
 	attached = false
 	generation = generation + 1
+	render_errors = {}
 	pcall(vim.api.nvim_del_augroup_by_name, "MmdToImgInline")
 	for buf in pairs(states) do
 		clear(buf)

@@ -3,3 +3,4 @@
 doc/tags
 libs/MmdToImg/docs/tags
 node_modules/
+e2e/MmdToImg/outputs/
