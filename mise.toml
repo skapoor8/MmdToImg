@@ -23,3 +23,38 @@ run = "pnpm run typecheck"
 description = "Run embedded-Neovim TypeScript E2E suite"
 dir = "{{config_root}}/e2e"
 run = "pnpm run test"
+
+[tasks."install:local"]
+description = "Link this local checkout into lazy.nvim for live testing"
+run = """
+set -euo pipefail
+TARGET="${XDG_DATA_HOME:-$HOME/.local/share}/nvim/lazy/MmdToImg"
+BACKUP="${TARGET}.remote-backup"
+mkdir -p "$(dirname "$TARGET")"
+if [ -L "$TARGET" ]; then
+  rm "$TARGET"
+elif [ -e "$TARGET" ]; then
+  rm -rf "$BACKUP"
+  mv "$TARGET" "$BACKUP"
+fi
+ln -s "{{config_root}}" "$TARGET"
+echo "Linked $TARGET -> {{config_root}}"
+echo "Restart Neovim to load the local MmdToImg build."
+"""
+
+[tasks."install:latest"]
+description = "Restore remote MmdToImg in lazy.nvim and sync latest"
+run = """
+set -euo pipefail
+TARGET="${XDG_DATA_HOME:-$HOME/.local/share}/nvim/lazy/MmdToImg"
+BACKUP="${TARGET}.remote-backup"
+if [ -L "$TARGET" ]; then
+  rm "$TARGET"
+fi
+if [ -e "$BACKUP" ] && [ ! -e "$TARGET" ]; then
+  mv "$BACKUP" "$TARGET"
+fi
+nvim --headless "+Lazy! sync MmdToImg" +qa
+echo "Synced latest remote MmdToImg in lazy.nvim."
+echo "Restart Neovim to load the remote build."
+"""
