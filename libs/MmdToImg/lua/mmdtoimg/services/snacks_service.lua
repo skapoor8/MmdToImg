@@ -28,7 +28,10 @@ end
 -- Attach after Snacks loads without requiring it for users who do not install it.
 function SnacksService:attach()
 	local options = self._deps.get_options()
-	local snacks = (self._deps.get_snacks and self._deps.get_snacks()) or package.loaded["snacks"]
+	local snacks = self._deps.get_snacks and self._deps.get_snacks() or nil
+	if not self._deps.get_snacks then
+		snacks = package.loaded["snacks"]
+	end
 	if not options.snacks or not snacks or not snacks.did_setup then
 		return
 	end

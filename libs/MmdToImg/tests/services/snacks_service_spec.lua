@@ -107,6 +107,30 @@ bdd.describe("Given optional Snacks integration and custom resolvers", function(
 		assert(package.loaded.snacks == nil, "Snacks must remain optional")
 	end)
 
+	bdd.it(
+		"when an injected get_snacks returns nil, then attach does not fall back to package.loaded.snacks",
+		function()
+			-- Arrange
+			snacks_stub.did_setup = true
+			local isolated = SnacksService.new({
+				get_options = function()
+					return options
+				end,
+				get_snacks = function()
+					return nil
+				end,
+				resolve = resolver.resolve,
+			})
+
+			-- Act
+			isolated:attach()
+
+			-- Assert
+			assert(backend.config.resolve == custom_resolver, "Injected nil get_snacks must not touch global Snacks")
+			assert(backend_state.setups == 0)
+		end
+	)
+
 	bdd.it("when refresh runs, then only targeted snacks.image.inline.<buf> WinScrolled autocmds fire", function()
 		-- Arrange
 		local refresh_buf = vim.api.nvim_create_buf(false, true)
