@@ -130,6 +130,93 @@ export async function getNotices(editor: Editor): Promise<NoticeEntry[]> {
   return editor.lua<NoticeEntry[]>('return _G.__mmd_e2e.notices')
 }
 
+export async function configureNvimTheme(
+  editor: Editor,
+  fg: string,
+  bg: string,
+  background: 'dark' | 'light' = 'dark',
+): Promise<void> {
+  await editor.lua(
+    `
+    local fg, bg, background = ...
+    vim.o.background = background
+    vim.api.nvim_set_hl(0, "Normal", { fg = fg, bg = bg })
+    require("mmdtoimg").setup({ theme = "nvim" })
+    vim.api.nvim_exec_autocmds("ColorScheme", { pattern = "e2e" })
+    `,
+    fg,
+    bg,
+    background,
+  )
+}
+
+export async function setVisibilityPolicy(
+  editor: Editor,
+  policyByFirstRow: Record<number, boolean> | null,
+): Promise<void> {
+  await editor.lua(
+    `
+    local policy = ...
+    local active = type(policy) == "table" and policy or nil
+    require("mmdtoimg").setup({
+      inline_source_visible = function(_, first)
+        if not active then
+          return nil
+        end
+        return active[tostring(first)]
+      end,
+    })
+    require("mmdtoimg.features.inline_preview").visibility(vim.api.nvim_get_current_buf())
+    `,
+    policyByFirstRow
+      ? Object.fromEntries(Object.entries(policyByFirstRow).map(([k, v]) => [String(k), v]))
+      : null,
+  )
+}
+
+export async function scrollUpToTop(editor: Editor): Promise<{
+  reachedTop: boolean
+  steps: number
+  stalled: boolean
+  hasMappingBeforeDetach: boolean
+  mappingClearedAfterDetach: boolean
+}> {
+  return editor.lua(`
+    local scroll = require("mmdtoimg.features.scroll_guard")
+    local buf = vim.api.nvim_get_current_buf()
+    local win = vim.api.nvim_get_current_win()
+    vim.cmd("resize 10")
+    vim.cmd("normal! G")
+    vim.cmd.redraw()
+    local has_map = vim.fn.has("nvim-0.11.4") == 0 or type(vim.fn.maparg("<C-y>", "n", false, true).callback) == "function"
+    local steps, stalled = 0, false
+    for _ = 1, 200 do
+      if vim.fn.line("w0") == 1 then
+        break
+      end
+      local before = vim.fn.winsaveview()
+      scroll.up(win, 1)
+      vim.cmd("redraw!")
+      local after = vim.fn.winsaveview()
+      steps = steps + 1
+      if not (after.topline < before.topline or (after.topline == before.topline and after.topfill > before.topfill)) then
+        stalled = true
+        break
+      end
+    end
+    local reached = vim.fn.line("w0") == 1
+    scroll.detach(buf)
+    local cleared = vim.fn.maparg("<C-y>", "n") == ""
+    return {
+      reachedTop = reached,
+      steps = steps,
+      stalled = stalled,
+      hasMappingBeforeDetach = has_map,
+      mappingClearedAfterDetach = cleared,
+    }
+  `)
+}
+
 export async function captureBufferSnapshot(
   editor: Editor,
   placements: PlacementSnapshot[],

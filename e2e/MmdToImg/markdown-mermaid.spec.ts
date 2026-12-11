@@ -12,12 +12,15 @@ import { fileURLToPath } from 'node:url'
 import { beforeAll, describe, expect, it } from 'vitest'
 import {
   captureBufferSnapshot,
+  configureNvimTheme,
   getActivePlacements,
   getErrorLines,
   getFenceMarkCount,
   getNotices,
   getProtocolEvents,
   saveRenderedArtifacts,
+  scrollUpToTop,
+  setVisibilityPolicy,
   useSharedEditor,
 } from '../common/harness.js'
 import { inspectPng, waitFor } from '../common/test-utils.js'
@@ -347,6 +350,145 @@ describe('Given a Markdown buffer with an inline Mermaid fence', () => {
       expect(diagrams[0].dark.valid).toBe(true)
     })
   })
+
+  describe('When theme is set to nvim and ColorScheme or background changes', () => {
+    const getEditor = useSharedEditor()
+    const fixture = join(testdataDir, 'scroll-long.md')
+
+    beforeAll(async () => {
+      const editor = getEditor()
+      await configureNvimTheme(editor, '#d0d0d0', '#102030', 'dark')
+      await editor.command(`edit ${fixture}`)
+      await waitFor(
+        'nvim-themed inline diagrams rendered',
+        () => getActivePlacements(editor),
+        (items) => items.length === 2,
+      )
+    })
+
+    it('should render SVGs with the active editor highlight palette and switch PNG variant on background change', async () => {
+      // Arrange
+      const editor = getEditor()
+      const darkPlacements = await getActivePlacements(editor)
+      const base = darkPlacements[0].src.replace(/\.(light|dark)\.png$/, '')
+      const darkSvg = readFileSync(`${base}.svg`, 'utf8')
+
+      // Act
+      await editor.lua(`
+        vim.o.background = "light"
+        vim.api.nvim_exec_autocmds("OptionSet", { pattern = "background" })
+      `)
+      const lightPlacements = await waitFor(
+        'inline placements switched to light variant',
+        () => getActivePlacements(editor),
+        (items) => items.length === 2 && items.every((p) => p.src.endsWith('.light.png')),
+      )
+      const events = await getProtocolEvents(editor)
+      const { dir } = saveRenderedArtifacts(
+        outputsRoot,
+        'inline-nvim-theme',
+        fixture,
+        darkPlacements,
+        events,
+        {
+          editorBgPresent: darkSvg.includes('#102030'),
+          editorFgPresent: darkSvg.includes('#d0d0d0'),
+          lightVariantSelected: lightPlacements.every((p) => p.src.endsWith('.light.png')),
+        },
+      )
+
+      // Assert
+      expect(darkSvg).toContain('#102030')
+      expect(darkSvg).toContain('#d0d0d0')
+      expect(lightPlacements.every((p) => p.src.endsWith('.light.png'))).toBe(true)
+      expect(existsSync(join(dir, 'summary.json'))).toBe(true)
+    })
+  })
+
+  describe('When inline_source_visible policy overrides mode', () => {
+    const getEditor = useSharedEditor()
+    const fixture = join(testdataDir, 'scroll-long.md')
+
+    beforeAll(async () => {
+      const editor = getEditor()
+      await editor.command(`edit ${fixture}`)
+      await waitFor(
+        'both diagrams rendered before policy override',
+        () => getActivePlacements(editor),
+        (items) => items.length === 2,
+      )
+    })
+
+    it('should hide only the block whose policy returns true and restore on nil fallback', async () => {
+      // Arrange
+      const editor = getEditor()
+
+      // Act: reveal block 1 (starts at line 7), keep block 2 (starts at line 25) rendered
+      await setVisibilityPolicy(editor, { 7: true, 25: false })
+      const partial = await waitFor(
+        'only second block remains placed',
+        () => getActivePlacements(editor),
+        (items) => items.length === 1,
+      )
+      await setVisibilityPolicy(editor, null)
+      const restored = await waitFor(
+        'both blocks restored on nil fallback',
+        () => getActivePlacements(editor),
+        (items) => items.length === 2,
+      )
+      const events = await getProtocolEvents(editor)
+      const { dir } = saveRenderedArtifacts(
+        outputsRoot,
+        'inline-visibility-policy',
+        fixture,
+        restored,
+        events,
+        {
+          partialPlacementRow: partial[0]?.pos[0],
+          restoredCount: restored.length,
+        },
+      )
+
+      // Assert
+      expect(partial).toHaveLength(1)
+      expect(partial[0].pos[0]).toBeGreaterThan(20)
+      expect(restored).toHaveLength(2)
+      expect(existsSync(join(dir, 'summary.json'))).toBe(true)
+    })
+  })
+
+  describe('When scrolling up across concealed image rows on Neovim 0.11.4+', () => {
+    const getEditor = useSharedEditor()
+    const fixture = join(testdataDir, 'scroll-long.md')
+
+    beforeAll(async () => {
+      const editor = getEditor()
+      await editor.command(`edit ${fixture}`)
+      await waitFor(
+        'diagrams rendered for scroll guard test',
+        () => getActivePlacements(editor),
+        (items) => items.length === 2,
+      )
+    })
+
+    it('should advance upward to line 1 without stalling and clean up mappings on detach', async () => {
+      // Arrange
+      const editor = getEditor()
+
+      // Act
+      const result = await scrollUpToTop(editor)
+      const outDir = join(outputsRoot, 'inline-scroll-guard')
+      rmSync(outDir, { recursive: true, force: true })
+      mkdirSync(outDir, { recursive: true })
+      writeFileSync(join(outDir, 'summary.json'), `${JSON.stringify(result, null, 2)}\n`, 'utf8')
+
+      // Assert
+      expect(result.hasMappingBeforeDetach).toBe(true)
+      expect(result.stalled).toBe(false)
+      expect(result.reachedTop).toBe(true)
+      expect(result.mappingClearedAfterDetach).toBe(true)
+    })
+  })
 })
 
 describe('Given a Markdown buffer with a linked Mermaid file', () => {
@@ -494,6 +636,92 @@ describe('Given a Markdown buffer with a linked Mermaid file', () => {
         )}\n`,
         'utf8',
       )
+    })
+  })
+
+  describe('When rendered via :MmdToImgAll with excluded directories', () => {
+    const getEditor = useSharedEditor()
+    const outDir = join(outputsRoot, 'standalone-render-all')
+    const ignoredDir = join(outDir, 'node_modules')
+
+    beforeAll(async () => {
+      rmSync(outDir, { recursive: true, force: true })
+      mkdirSync(ignoredDir, { recursive: true })
+      copyFileSync(join(linkedTestdata, 'diagram.mmd'), join(outDir, 'diagram.mmd'))
+      copyFileSync(join(linkedTestdata, 'broken.mmd'), join(ignoredDir, 'ignored.mmd'))
+
+      const editor = getEditor()
+      const noticesBefore = (await getNotices(editor)).length
+      await editor.command(`MmdToImgAll ${outDir}`)
+      await waitFor(
+        'MmdToImgAll completion notice emitted',
+        async () => (await getNotices(editor)).length > noticesBefore,
+      )
+    })
+
+    it('should render valid .mmd files and skip excluded directories', async () => {
+      // Arrange
+      const editor = getEditor()
+
+      // Act
+      const dark = inspectPng(join(outDir, 'diagram.dark.png'))
+      const light = inspectPng(join(outDir, 'diagram.light.png'))
+      const svg = readFileSync(join(outDir, 'diagram.svg'), 'utf8')
+      const notices = await getNotices(editor)
+      const latest = notices[notices.length - 1]
+      writeFileSync(
+        join(outDir, 'summary.json'),
+        `${JSON.stringify({ slug: 'standalone-render-all', notice: latest?.msg, dark, light }, null, 2)}\n`,
+        'utf8',
+      )
+
+      // Assert
+      expect(dark.valid && dark.width > 0).toBe(true)
+      expect(light.valid && light.width > 0).toBe(true)
+      expect(svg).toContain('prefers-color-scheme: dark')
+      expect(existsSync(join(ignoredDir, 'ignored.svg'))).toBe(false)
+      expect(latest?.msg).toContain('rendered 1 diagrams')
+    })
+  })
+
+  describe('When auto_render is enabled and a .mmd buffer is saved', () => {
+    const getEditor = useSharedEditor()
+    const outDir = join(outputsRoot, 'standalone-auto-render')
+    const mmdPath = join(outDir, 'diagram.mmd')
+
+    beforeAll(async () => {
+      rmSync(outDir, { recursive: true, force: true })
+      mkdirSync(outDir, { recursive: true })
+      copyFileSync(join(linkedTestdata, 'diagram.mmd'), mmdPath)
+
+      const editor = getEditor()
+      await editor.lua('require("mmdtoimg").setup({ auto_render = true })')
+      await editor.command(`edit ${mmdPath}`)
+      await editor.command('write')
+      await waitFor(
+        'BufWritePost auto-render outputs written',
+        async () =>
+          existsSync(join(outDir, 'diagram.dark.png')) &&
+          existsSync(join(outDir, 'diagram.light.png')) &&
+          existsSync(join(outDir, 'diagram.svg')),
+      )
+    })
+
+    it('should publish valid PNGs and adaptive SVG on BufWritePost', () => {
+      // Arrange & Act
+      const dark = inspectPng(join(outDir, 'diagram.dark.png'))
+      const light = inspectPng(join(outDir, 'diagram.light.png'))
+      const svg = readFileSync(join(outDir, 'diagram.svg'), 'utf8')
+      writeFileSync(
+        join(outDir, 'summary.json'),
+        `${JSON.stringify({ slug: 'standalone-auto-render', dark, light }, null, 2)}\n`,
+        'utf8',
+      )
+
+      // Assert
+      expect(dark.valid && dark.width > 0).toBe(true)
+      expect(light.valid && light.width > 0).toBe(true)
+      expect(svg).toContain('prefers-color-scheme: dark')
     })
   })
 })
