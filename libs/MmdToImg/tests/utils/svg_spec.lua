@@ -1,5 +1,5 @@
 local bdd = require("tests.bdd")
-local svg = require("mmdtoimg.models.svg")
+local svg = require("mmdtoimg.utils.svg")
 
 bdd.describe("Given light and dark SVG layers", function()
 	-- fixtures ------------------------------------------------------------------

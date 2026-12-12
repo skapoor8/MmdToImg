@@ -1,5 +1,5 @@
 local bdd = require("tests.bdd")
-local scroll = require("mmdtoimg.features.scroll_guard")
+local scroll = require("mmdtoimg.ui.scroll_guard")
 
 bdd.describe("Given scroll_guard on a buffer with concealed and virtual rows", function()
 	-- fixtures ------------------------------------------------------------------

@@ -1,4 +1,4 @@
--- Resolve local SVG/PNG links to active-theme PNGs via versioned cache symlinks.
+-- Stateless local SVG/PNG link resolver returning themed versioned cache symlinks.
 local uv = vim.uv
 
 local M = {}

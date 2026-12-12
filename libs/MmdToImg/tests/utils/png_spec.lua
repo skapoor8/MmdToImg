@@ -1,6 +1,6 @@
 local bdd = require("tests.bdd")
 local helpers = require("tests.helpers")
-local png = require("mmdtoimg.models.png")
+local png = require("mmdtoimg.utils.png")
 
 bdd.describe("Given PNG files on disk", function()
 	-- fixtures ------------------------------------------------------------------
@@ -61,5 +61,51 @@ bdd.describe("Given PNG files on disk", function()
 
 		-- Assert
 		assert(not ok and reason:find("Invalid PNG dimensions", 1, true))
+	end)
+end)
+
+bdd.describe("Given PNG dimensions and terminal image limits", function()
+	-- tests ---------------------------------------------------------------------
+
+	bdd.it("when the diagram fits within limits, then it keeps the full configured scale", function()
+		-- Arrange
+		local width, height, scale = 400, 200, 2
+
+		-- Act
+		local effective = png.scale(width, height, scale, 12 * 1024 * 1024, 2400)
+
+		-- Assert
+		assert(effective == 2, "Small diagrams must keep full scale")
+	end)
+
+	bdd.it("when a tall diagram exceeds max_dim or max_rgba, then it clamps within both limits", function()
+		-- Arrange: PLAN.md diagram-1 dimensions (861x2077)
+		local width, height = 861, 2077
+		local max_rgba, max_dim = 12 * 1024 * 1024, 2400
+
+		-- Act
+		local clamped = png.scale(width, height, 2, max_rgba, max_dim)
+		local est_w = 800 * clamped
+		local est_h = (height * (800 / width)) * clamped
+
+		-- Assert
+		assert(clamped < 2 and clamped >= 1, "Tall diagram must clamp scale cleanly (got " .. clamped .. ")")
+		assert(est_h <= max_dim, "Clamped height must stay within max_png_dimension")
+		assert(est_w * est_h * 4 <= max_rgba, "Clamped RGBA size must stay within max_png_rgba")
+	end)
+
+	bdd.it("when dimensions are missing or non-positive, then it returns the configured scale unchanged", function()
+		-- Act & Assert
+		assert(png.scale(nil, 200, 3, 1024, 100) == 3)
+		assert(png.scale(0, 200, 3, 1024, 100) == 3)
+		assert(png.scale(400, -1, nil, 1024, 100) == 2)
+	end)
+
+	bdd.it("when clamping would go below 0.5, then it floors at 0.5", function()
+		-- Act
+		local effective = png.scale(800, 10000, 2, 1000, 100)
+
+		-- Assert
+		assert(effective == 0.5, "Clamped scale must never drop below 0.5")
 	end)
 end)

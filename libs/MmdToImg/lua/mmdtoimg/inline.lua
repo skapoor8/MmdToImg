@@ -1,2 +1,2 @@
--- Compatibility re-export for mmdtoimg.features.inline_preview.
-return require("mmdtoimg.features.inline_preview")
+-- Compatibility re-export for mmdtoimg.ui.inline_preview.
+return require("mmdtoimg.ui.inline_preview")

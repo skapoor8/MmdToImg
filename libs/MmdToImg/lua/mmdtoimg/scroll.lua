@@ -1,2 +1,2 @@
--- Compatibility re-export for mmdtoimg.features.scroll_guard.
-return require("mmdtoimg.features.scroll_guard")
+-- Compatibility re-export for mmdtoimg.ui.scroll_guard.
+return require("mmdtoimg.ui.scroll_guard")

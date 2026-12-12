@@ -1,8 +1,8 @@
 -- Compatibility re-export for PNG validation and atomic output publication.
-local png = require("mmdtoimg.models.png")
-local RenderService = require("mmdtoimg.services.render_service")
+local png = require("mmdtoimg.utils.png")
+local outputs = require("mmdtoimg.utils.outputs")
 
 return {
 	valid_png = png.valid_png,
-	publish = RenderService.publish,
+	publish = outputs.publish,
 }

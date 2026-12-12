@@ -1,7 +1,7 @@
 local bdd = require("tests.bdd")
 local helpers = require("tests.helpers")
 local plugin = require("mmdtoimg")
-local inline = require("mmdtoimg.features.inline_preview")
+local inline = require("mmdtoimg.ui.inline_preview")
 
 bdd.describe("Given inline Mermaid preview orchestration", function()
 	-- fixtures ------------------------------------------------------------------

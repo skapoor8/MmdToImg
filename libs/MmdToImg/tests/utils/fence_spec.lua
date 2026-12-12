@@ -1,5 +1,5 @@
 local bdd = require("tests.bdd")
-local fence = require("mmdtoimg.models.fence")
+local fence = require("mmdtoimg.utils.fence")
 
 bdd.describe("Given Markdown lines with Mermaid and non-Mermaid fences", function()
 	-- tests ---------------------------------------------------------------------

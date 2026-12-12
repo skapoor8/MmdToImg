@@ -1,5 +1,5 @@
 local bdd = require("tests.bdd")
-local resolver = require("mmdtoimg.services.resolver_service")
+local resolver = require("mmdtoimg.utils.resolver")
 
 bdd.describe("Given local and remote image links", function()
 	-- fixtures ------------------------------------------------------------------

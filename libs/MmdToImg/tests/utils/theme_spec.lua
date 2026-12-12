@@ -1,5 +1,5 @@
 local bdd = require("tests.bdd")
-local theme = require("mmdtoimg.services.theme_service")
+local theme = require("mmdtoimg.utils.theme")
 
 bdd.describe("Given theme snapshots and cache key derivation", function()
 	-- fixtures ------------------------------------------------------------------

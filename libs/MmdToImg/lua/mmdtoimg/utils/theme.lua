@@ -1,4 +1,4 @@
--- Theme snapshot resolution, Neovim highlight extraction, and deterministic cache keys.
+-- Stateless theme snapshot resolution, Neovim highlight extraction, and cache key derivation.
 local M = {}
 
 local function read(path)

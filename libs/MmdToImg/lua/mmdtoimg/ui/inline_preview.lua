@@ -1,9 +1,9 @@
--- Inline Markdown Mermaid preview feature: debounce, visibility policy, and render orchestration.
-local fence = require("mmdtoimg.models.fence")
-local png = require("mmdtoimg.models.png")
-local theme_service = require("mmdtoimg.services.theme_service")
+-- Inline Markdown Mermaid preview controller: debounce, visibility policy, and placement lifecycle.
+local fence = require("mmdtoimg.utils.fence")
+local png = require("mmdtoimg.utils.png")
+local theme_util = require("mmdtoimg.utils.theme")
 local inline_view = require("mmdtoimg.ui.inline_view")
-local scroll_guard = require("mmdtoimg.features.scroll_guard")
+local scroll_guard = require("mmdtoimg.ui.scroll_guard")
 
 local M = {}
 
@@ -21,11 +21,11 @@ M.blocks = fence.blocks
 M.bounds = inline_view.bounds
 
 local function settings()
-	return plugin.settings and plugin.settings() or theme_service.snapshot(options, plugin_dir)
+	return plugin.settings and plugin.settings() or theme_util.snapshot(options, plugin_dir)
 end
 
 function M.key(content, snapshot)
-	return theme_service.key(content, snapshot or settings())
+	return theme_util.key(content, snapshot or settings())
 end
 
 local function clear(buf)

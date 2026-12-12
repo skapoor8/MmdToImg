@@ -1,12 +1,15 @@
--- Discover and run all headless Lua BDD specs under tests/{models,services,ui,features}.
+-- Discover and run all headless Lua BDD specs under tests/{config_spec,utils,services,ui}.
 vim.opt.runtimepath:prepend(vim.uv.cwd())
 package.path = vim.uv.cwd() .. "/?.lua;" .. package.path
 
 local bdd = require("tests.bdd")
 bdd.reset()
 
-local dirs = { "tests/models", "tests/services", "tests/ui", "tests/features" }
 local files = {}
+if vim.fn.filereadable("tests/config_spec.lua") == 1 then
+	files[#files + 1] = "tests/config_spec.lua"
+end
+local dirs = { "tests/utils", "tests/services", "tests/ui" }
 for _, dir in ipairs(dirs) do
 	if vim.fn.isdirectory(dir) == 1 then
 		for _, path in

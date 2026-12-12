@@ -1,7 +1,8 @@
--- Mermaid render queue, mmdc pipeline execution, and atomic output publication.
-local config = require("mmdtoimg.models.config")
-local png = require("mmdtoimg.models.png")
-local svg = require("mmdtoimg.models.svg")
+-- Stateful Mermaid render queue and asynchronous mmdc subprocess pipeline.
+local config = require("mmdtoimg.config")
+local outputs = require("mmdtoimg.utils.outputs")
+local png = require("mmdtoimg.utils.png")
+local svg = require("mmdtoimg.utils.svg")
 
 local uv = vim.uv
 
@@ -10,65 +11,6 @@ RenderService.__index = RenderService
 
 local function read_text(path)
 	return table.concat(vim.fn.readfile(path), "\n")
-end
-
--- Stage and back up the complete output set before replacing any destination.
-function RenderService.publish(temp, base)
-	for _, name in ipairs({ "light.png", "dark.png" }) do
-		local valid, reason = png.valid_png(temp .. "/" .. name)
-		assert(valid, reason)
-	end
-	local outputs = {}
-	local token = vim.fn.sha256(vim.fn.tempname()):sub(1, 16)
-	local ok, err = pcall(function()
-		for _, output in ipairs({
-			{ "light.png", ".light.png" },
-			{ "dark.png", ".dark.png" },
-			{ "combined.svg", ".svg" },
-		}) do
-			local destination = base .. output[2]
-			local entry = {
-				destination = destination,
-				staged = destination .. ".mmdtoimg-" .. token,
-				backup = destination .. ".mmdtoimg-backup-" .. token,
-			}
-			outputs[#outputs + 1] = entry
-			assert(uv.fs_copyfile(temp .. "/" .. output[1], entry.staged))
-			local stat, stat_err, code = uv.fs_stat(destination)
-			assert(stat or code == "ENOENT", stat_err)
-			if stat then
-				assert(stat.type == "file", "Output is not a file: " .. destination)
-				assert(uv.fs_copyfile(destination, entry.backup))
-				entry.existed = true
-			end
-		end
-		for _, entry in ipairs(outputs) do
-			assert(uv.fs_rename(entry.staged, entry.destination))
-			entry.published = true
-		end
-	end)
-	local recovery = {}
-	for _, entry in ipairs(outputs) do
-		if not ok and entry.published then
-			local restored, restore_err
-			if entry.existed then
-				restored, restore_err = uv.fs_rename(entry.backup, entry.destination)
-			else
-				restored, restore_err = uv.fs_unlink(entry.destination)
-			end
-			if not restored then
-				recovery[#recovery + 1] = tostring(restore_err) .. "; backup retained at " .. entry.backup
-				entry.keep_backup = true
-			end
-		end
-		uv.fs_unlink(entry.staged)
-		if not entry.keep_backup then
-			uv.fs_unlink(entry.backup)
-		end
-	end
-	if not ok then
-		error(tostring(err) .. (#recovery > 0 and "\n" .. table.concat(recovery, "\n") or ""))
-	end
 end
 
 function RenderService.new(deps)
@@ -149,7 +91,7 @@ function RenderService:_execute(job, finish)
 				local light_svg = read_text(temp .. "/light.svg")
 				local viewbox = light_svg:match('viewBox="([^"]+)"')
 				local dims = viewbox and vim.split(viewbox, "%s+", { trimempty = true }) or {}
-				local png_scale = config.png_scale(
+				local png_scale = png.scale(
 					tonumber(dims[3]),
 					tonumber(dims[4]),
 					settings.scale,
@@ -171,7 +113,7 @@ function RenderService:_execute(job, finish)
 					vim.split(svg.combine(read_text(temp .. "/light.svg"), read_text(temp .. "/dark.svg")), "\n"),
 					temp .. "/combined.svg"
 				)
-				RenderService.publish(temp, base)
+				outputs.publish(temp, base)
 			end)
 			done(not ok and tostring(err) or nil)
 			return

@@ -1,2 +1,2 @@
--- Compatibility re-export for mmdtoimg.models.svg.
-return require("mmdtoimg.models.svg")
+-- Compatibility re-export for mmdtoimg.utils.svg.
+return require("mmdtoimg.utils.svg")

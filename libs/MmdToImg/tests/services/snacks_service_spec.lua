@@ -1,6 +1,6 @@
 local bdd = require("tests.bdd")
 local helpers = require("tests.helpers")
-local resolver = require("mmdtoimg.services.resolver_service")
+local resolver = require("mmdtoimg.utils.resolver")
 local SnacksService = require("mmdtoimg.services.snacks_service")
 
 bdd.describe("Given optional Snacks integration and custom resolvers", function()
