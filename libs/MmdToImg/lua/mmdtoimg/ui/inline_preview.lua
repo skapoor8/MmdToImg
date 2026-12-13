@@ -7,7 +7,7 @@ local fence = require("mmdtoimg.utils.fence")
 local png = require("mmdtoimg.utils.png")
 local theme_util = require("mmdtoimg.utils.theme")
 
-local function read_settings(self)
+local function read_settings(self, buf)
 	local s = self.state
 	local snapshot = s.plugin.settings and s.plugin.settings() or theme_util.snapshot(s.options, s.plugin_dir)
 	-- Apply tighter RGBA/dimension limits for inline previews to avoid exhausting terminal image storage.
@@ -20,7 +20,66 @@ local function read_settings(self)
 	if inline_dim and (not inline_snapshot.max_png_dimension or inline_dim < inline_snapshot.max_png_dimension) then
 		inline_snapshot.max_png_dimension = inline_dim
 	end
+	if buf and vim.api.nvim_buf_is_valid(buf) then
+		local px_w = s.viewer and s.viewer:target_pixel_width(buf, s.image) or s.view:target_pixel_width(buf, s.image)
+		if px_w and px_w > 800 then
+			inline_snapshot.target_pixel_width = px_w
+		end
+	end
 	return inline_snapshot
+end
+
+local function bind_viewer_keymap(self, buf, buf_state)
+	local s = self.state
+	local lhs = s.options and s.options.viewer_keymap
+	if lhs == nil then
+		lhs = config.defaults.viewer_keymap
+	end
+	if not lhs or lhs == false or type(s.on_view) ~= "function" then
+		return
+	end
+	if buf_state.viewer_keymap and buf_state.viewer_keymap.lhs == lhs then
+		return
+	end
+	if buf_state.viewer_keymap then
+		local prev = buf_state.viewer_keymap
+		local current = vim.api.nvim_buf_call(buf, function()
+			return vim.fn.maparg(prev.lhs, "n", false, true)
+		end)
+		if current.callback == prev.callback then
+			pcall(vim.keymap.del, "n", prev.lhs, { buffer = buf })
+		end
+		buf_state.viewer_keymap = nil
+	end
+	local existing = vim.api.nvim_buf_call(buf, function()
+		return vim.fn.maparg(lhs, "n", false, true)
+	end)
+	if not vim.tbl_isempty(existing) then
+		return
+	end
+	local callback = function()
+		s.on_view()
+	end
+	vim.keymap.set("n", lhs, callback, {
+		buffer = buf,
+		silent = true,
+		desc = "MmdToImg: open diagram in interactive viewer",
+	})
+	buf_state.viewer_keymap = { lhs = lhs, callback = callback }
+end
+
+local function unbind_viewer_keymap(buf, buf_state)
+	if not buf_state or not buf_state.viewer_keymap or not vim.api.nvim_buf_is_valid(buf) then
+		return
+	end
+	local saved = buf_state.viewer_keymap
+	buf_state.viewer_keymap = nil
+	local current = vim.api.nvim_buf_call(buf, function()
+		return vim.fn.maparg(saved.lhs, "n", false, true)
+	end)
+	if current.callback == saved.callback then
+		pcall(vim.keymap.del, "n", saved.lhs, { buffer = buf })
+	end
 end
 
 local function compute_editing(self, buf, blocks)
@@ -189,7 +248,9 @@ local InlinePreview = Component.define({
 			wrapped_img = nil,
 			rendering = {},
 			render_errors = {},
-			view = deps.view or InlineView.new(),
+			viewer = deps.viewer,
+			on_view = deps.on_view,
+			view = deps.view or InlineView.new({ inline_canvas = deps.viewer and deps.viewer.inline or nil }),
 			scroll_guard = deps.scroll_guard or ScrollGuard.new(),
 		}
 	end,
@@ -216,12 +277,13 @@ local InlinePreview = Component.define({
 		local blocks = previous and previous.tick == tick and previous.blocks or fence.blocks(lines)
 		local visible_source = compute_editing(self, buf, blocks)
 		local ranges = viewport_ranges(buf)
-		local ok, snapshot = pcall(read_settings, self)
+		local ok, snapshot = pcall(read_settings, self, buf)
 		if not ok then
 			vim.notify("MmdToImg: " .. tostring(snapshot), vim.log.levels.ERROR)
 			return
 		end
-		local width, height = s.view:bounds(buf)
+		local height_ratio = s.options.inline_max_height_ratio or config.defaults.inline_max_height_ratio
+		local width, height = s.view:bounds(buf, height_ratio)
 		local theme = vim.o.background
 		local theme_sig = self:key("", snapshot)
 		local signature = vim.inspect({ tick, wins, ranges, width, height, visible_source, theme, theme_sig })
@@ -231,6 +293,7 @@ local InlinePreview = Component.define({
 		end
 
 		local buf_state = previous or self:mount(buf)
+		bind_viewer_keymap(self, buf, buf_state)
 		buf_state.blocks = blocks
 		buf_state.editing = visible_source
 		buf_state.tick = tick
@@ -324,6 +387,7 @@ local InlinePreview = Component.define({
 					lines = lines,
 					png_path = png_path,
 					backend = s.image,
+					max_height_ratio = height_ratio,
 				})
 			end
 
@@ -350,7 +414,8 @@ local InlinePreview = Component.define({
 			end
 		end
 	end,
-	unmount = function(self, buf)
+	unmount = function(self, buf, buf_state)
+		unbind_viewer_keymap(buf, buf_state)
 		self.state.scroll_guard:unmount(buf)
 		self.state.view:unmount(buf)
 	end,
@@ -359,8 +424,22 @@ local InlinePreview = Component.define({
 			return theme_util.key(content, snapshot or read_settings(self))
 		end,
 
+		inline_png_path = function(self, buf, block)
+			if not self.state.options or not block then
+				return nil
+			end
+			local ok, snapshot = pcall(read_settings, self, buf)
+			if not ok then
+				return nil
+			end
+			local key = self:key(block.content, snapshot)
+			local dir = vim.fn.stdpath("cache") .. "/mmdtoimg/inline"
+			return dir .. "/" .. key .. "." .. vim.o.background .. ".png"
+		end,
+
 		bounds = function(self, buf)
-			return self.state.view:bounds(buf)
+			local ratio = self.state.options and self.state.options.inline_max_height_ratio or nil
+			return self.state.view:bounds(buf, ratio)
 		end,
 
 		refresh = function(self)

@@ -207,4 +207,65 @@ bdd.describe("Given InlineView UI component on a Markdown buffer", function()
 			)
 		end
 	)
+
+	bdd.describe("Given InlineView composed over image_viewer.inline_canvas", function()
+		bdd.it("when rendering an image, then it delegates bounds and placement to inline_canvas", function()
+			-- Arrange
+			local delegated = {}
+			local stub_canvas = {
+				bounds = function(_, target_buf, ratio)
+					delegated[#delegated + 1] = { fn = "bounds", buf = target_buf, ratio = ratio }
+					return 140, 32
+				end,
+				mount_block = function(_, target_buf, spec)
+					delegated[#delegated + 1] = { fn = "mount_block", buf = target_buf, spec = spec }
+					return "delegated-placement"
+				end,
+				remove_block = function() end,
+				sync_blocks = function() end,
+				has_images = function()
+					return true
+				end,
+				unmount = function() end,
+			}
+			local composed = InlineView.new({ inline_canvas = stub_canvas })
+			local block = { first = 3, last = 6, content = "flowchart LR\nA --> B" }
+
+			-- Act
+			local w, h = composed:bounds(buf, 0.75)
+			local placement = composed:render(buf, {
+				kind = "image",
+				id = "3:6",
+				block = block,
+				lines = lines,
+				png_path = "/tmp/delegated.dark.png",
+				max_height_ratio = 0.75,
+			})
+			composed:unmount_all()
+
+			-- Assert
+			assert(w == 140 and h == 32)
+			assert(placement == "delegated-placement")
+			assert(#delegated == 2 and delegated[1].fn == "bounds" and delegated[2].fn == "mount_block")
+		end)
+
+		bdd.describe("When rendering an error", function()
+			bdd.before_each(function()
+				view:render(buf, {
+					kind = "error",
+					block = { first = 3, last = 6, content = "broken" },
+					error_lines = { "MmdToImg: Mermaid render failed", "Parse error" },
+				})
+			end)
+
+			bdd.it("then MmdToImgError virt_lines appear below the block", function()
+				local error_lines = helpers.read_error_lines(buf)
+				assert(#error_lines == 2 and error_lines[1] == "! MmdToImg: Mermaid render failed")
+			end)
+
+			bdd.it("then the Mermaid source remains unconcealed", function()
+				assert(helpers.fence_mark_count(buf) == 0)
+			end)
+		end)
+	end)
 end)

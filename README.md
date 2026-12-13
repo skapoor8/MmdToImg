@@ -86,6 +86,7 @@ The plugin provides these commands:
 - `:MmdToImg path/to/diagram.mmd` renders another file.
 - `:MmdToImgAll` renders Mermaid files beneath the Git root or current directory.
 - `:MmdToImgAll path/to/diagrams` renders files beneath a selected directory.
+- `:MmdToImgView [path]` opens the interactive zoom and pan modal viewer for the Mermaid fence, linked SVG/PNG diagram, or `.mmd` file under the cursor (or an explicit path).
 
 The directory scan skips Git metadata, `node_modules`, `target`, and `.cache`. Rendering runs in the background with bounded parallel workers (`max_concurrency`, default `3`). Saving a file again queues a fresh render. Failed Mermaid commands leave the existing images in place.
 
@@ -95,7 +96,11 @@ MmdToImg detects top-level fenced `mermaid` blocks and renders them with the sam
 
 To stay responsive and avoid exhausting terminal or Snacks image storage on multi-diagram documents, inline previews window active placements to the visible viewport (plus a margin updated on `WinScrolled`), unmount off-screen blocks, diff placements per block so editing one diagram keeps sibling placements mounted, prioritize visible diagrams at the front of the parallel render queue, and render only the active `vim.o.background` PNG on demand (using tighter inline size limits via `inline_max_png_rgba` and `inline_max_png_dimension`). Failed inline renders show formatted `MmdToImgError` virtual lines without concealing the source.
 
-Inline rendering uses the same command, timeout, light/dark configurations, scale, and Puppeteer configuration as standalone rendering. The cache includes the source, renderer options, and size limits, so configuration or theme changes produce fresh images. Images fit the usable window area, allowing for number/sign columns and margins. Keep using `:MmdToImgAll directory` for committed diagrams and image links (which generate both PNGs and the adaptive SVG). Set `inline_mermaid = false` to use Snacks' original Mermaid rendering instead. A supported terminal is required. Inline fence detection does not require Treesitter. The plugin temporarily enables conceal in preview windows and restores the previous settings when editing or disabling previews.
+Inline rendering uses the same command, timeout, light/dark configurations, scale, and Puppeteer configuration as standalone rendering. The cache includes the source, renderer options, target pixel width, and size limits, so configuration or theme changes produce fresh images. Inline previews compose the generic `image_viewer` module (`libs/MmdToImg/lua/image_viewer/`), filling the full usable window text width up to `inline_max_height_ratio` (default `0.75` of window height) without the legacy 80-column cap. On Neovim 0.11.4 and later, fence delimiters and wrapped long-line blocks use `conceal_lines` so no trailing blank rows appear below the preview. Keep using `:MmdToImgAll directory` for committed diagrams and image links (which generate both PNGs and the adaptive SVG). Set `inline_mermaid = false` to use Snacks' original Mermaid rendering instead. A supported terminal is required. Inline fence detection does not require Treesitter. The plugin temporarily enables conceal in preview windows and restores the previous settings when editing or disabling previews.
+
+## Interactive modal viewer
+
+Run `:MmdToImgView [path]` or press `viewer_keymap` (default `<leader>mv` on Markdown buffers with previews) to inspect an inline Mermaid block, a local Markdown image link, or a `.mmd` file in a full-screen floating modal backed by `image_viewer` and `Snacks.win`. The modal displays any cached inline PNG immediately while upgrading to a higher-resolution render (`viewer_max_png_dimension`, `viewer_max_png_rgba`) in the background, preserving your active zoom and pan position. Use `+`/`=` to zoom in, `-`/`_` to zoom out, `h`/`j`/`k`/`l` or arrow keys to pan (`H`/`J`/`K`/`L` for fast pan), `0`/`f` to reset to fit, `1` for 1:1 pixel scale, and `q` or `<Esc>` to close. On terminals that support Kitty Graphics Protocol Unicode placeholders (Ghostty, Kitty), zoom and pan update source crop coordinates (`x, y, w, h, c, r`) without re-transmitting the image; terminals without placeholder support (or `viewer_crop_backend = "magick"`) fall back to coalesced asynchronous ImageMagick cropping.
 
 An optional `inline_source_visible(buf, first, last)` callback controls visibility for each block. The fence line numbers are one-based and inclusive. Return `true` to show source, `false` to show the preview, or `nil` to use the default behavior. This callback takes priority in every mode. An existing render-markdown bridge can therefore keep its per-buffer `render_modes` and `anti_conceal` settings in control, including normal-mode source visibility.
 
@@ -117,8 +122,14 @@ require("mmdtoimg").setup({
   scale = 2,
   max_png_rgba = 12 * 1024 * 1024,
   max_png_dimension = 2400,
-  inline_max_png_rgba = 4 * 1024 * 1024,
-  inline_max_png_dimension = 1600,
+  inline_max_png_rgba = 8 * 1024 * 1024,
+  inline_max_png_dimension = 2400,
+  inline_max_height_ratio = 0.75,
+  viewer_max_png_rgba = 24 * 1024 * 1024,
+  viewer_max_png_dimension = 3600,
+  viewer_max_zoom = 8,
+  viewer_crop_backend = "auto", -- "auto", "kitty", or "magick"
+  viewer_keymap = "<leader>mv", -- set false to disable
   max_concurrency = 3,
   timeout = 120000,
   -- light_config = "/path/to/light.json",
@@ -128,7 +139,7 @@ require("mmdtoimg").setup({
 })
 ```
 
-`scale` sets the PNG resolution multiplier. `max_png_rgba` and `max_png_dimension` clamp exported PNG sizes for standalone renders, while `inline_max_png_rgba` and `inline_max_png_dimension` apply tighter terminal-safe limits to inline previews. `max_concurrency` sets the maximum number of parallel render jobs. `timeout` limits each Mermaid command in milliseconds. The bundled theme files define the layout and colors. Custom theme files must produce the same layout in both themes. `puppeteer_config` passes a Puppeteer configuration file to the Mermaid CLI.
+`scale` sets the PNG resolution multiplier. `max_png_rgba` and `max_png_dimension` clamp exported PNG sizes for standalone renders, `inline_max_png_rgba`, `inline_max_png_dimension`, and `inline_max_height_ratio` bound inline previews to full usable buffer width and a safe viewport height fraction, and `viewer_max_png_rgba`, `viewer_max_png_dimension`, `viewer_max_zoom`, `viewer_crop_backend`, and `viewer_keymap` configure the interactive modal viewer. `max_concurrency` sets the maximum number of parallel render jobs. `timeout` limits each Mermaid command in milliseconds. The bundled theme files define the layout and colors. Custom theme files must produce the same layout in both themes. `puppeteer_config` passes a Puppeteer configuration file to the Mermaid CLI.
 
 Set `theme = "nvim"` to derive diagram colors from Neovim's `Normal`, `Function`, `Comment`, `String`, `Type`, and `DiagnosticWarn` highlights. Linked highlights are supported. Missing colors use bundled defaults; a transparent `Normal` background uses an opaque bundled background. If `Normal` has no foreground or background, the complete bundled palette is used.
 

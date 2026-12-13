@@ -108,4 +108,30 @@ bdd.describe("Given PNG dimensions and terminal image limits", function()
 		-- Assert
 		assert(effective == 0.5, "Clamped scale must never drop below 0.5")
 	end)
+
+	bdd.describe("Given target_pixel_width on a narrow SVG", function()
+		bdd.it("when target width exceeds natural width, then scale upscales within dimension limits", function()
+			-- Arrange
+			local width, height = 400, 200
+
+			-- Act
+			local effective = png.scale(width, height, 2, 8 * 1024 * 1024, 2400, 1400)
+
+			-- Assert: 1400 / 400 = 3.5 -> 1400x700 fits cleanly inside 2400 and 8 MiB
+			assert(effective == 3.5, "Expected upscaled factor 3.5, got " .. tostring(effective))
+		end)
+
+		bdd.it("when RGBA cap would be exceeded, then scale clamps to the RGBA limit", function()
+			-- Arrange
+			local width, height = 600, 600
+			local max_rgba = 4 * 1024 * 1024
+
+			-- Act
+			local effective = png.scale(width, height, 2, max_rgba, 3600, 2000)
+
+			-- Assert
+			assert((width * effective) * (height * effective) * 4 <= max_rgba)
+			assert(effective < 2000 / 600)
+		end)
+	end)
 end)

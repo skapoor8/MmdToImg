@@ -16,8 +16,45 @@ export interface PlacementSnapshot {
   src: string
   pos: [number, number]
   range: [number, number, number, number]
+  maxWidth?: number
+  maxHeight?: number
   closed: boolean
   sendCount: number
+}
+
+export interface TerminalRequestEntry {
+  ts_ms?: number
+  a?: string
+  d?: string
+  U?: number
+  C?: number
+  i?: number
+  p?: number
+  x?: number
+  y?: number
+  w?: number
+  h?: number
+  c?: number
+  r?: number
+  t?: string
+  src?: string
+}
+
+export interface ModalSnapshot {
+  open: boolean
+  buf?: number
+  win?: number
+  pngPath?: string
+  loadingHires?: boolean
+  title?: string
+  footer?: string
+  zoomPct?: number
+  cx?: number
+  cy?: number
+  imgW?: number
+  imgH?: number
+  kittyImgId?: number
+  kittyImgSent?: boolean
 }
 
 export interface ProtocolEvent {
@@ -26,6 +63,7 @@ export interface ProtocolEvent {
   id: number
   src: string
   pos?: [number, number]
+  req?: TerminalRequestEntry
 }
 
 export interface RenderJobLog {
@@ -123,6 +161,8 @@ export async function getActivePlacements(editor: Editor): Promise<PlacementSnap
           src = p.src,
           pos = p.opts.pos,
           range = p.opts.range,
+          maxWidth = p.opts.max_width,
+          maxHeight = p.opts.max_height,
           closed = p.closed,
           sendCount = p.img.send_count,
         }
@@ -162,6 +202,67 @@ export async function getFenceMarkCount(editor: Editor): Promise<number> {
 
 export async function getProtocolEvents(editor: Editor): Promise<ProtocolEvent[]> {
   return editor.lua<ProtocolEvent[]>('return _G.__mmd_e2e.events')
+}
+
+export async function getTerminalRequests(editor: Editor): Promise<TerminalRequestEntry[]> {
+  return editor.lua<TerminalRequestEntry[]>('return _G.__mmd_e2e.requests')
+}
+
+export async function getBodyConcealMarkCount(editor: Editor): Promise<number> {
+  return editor.lua<number>(`
+    local buf = vim.api.nvim_get_current_buf()
+    local ns = vim.api.nvim_get_namespaces()["mmdtoimg.fences.body"]
+    if not ns then return 0 end
+    return #vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, {})
+  `)
+}
+
+export async function getConcealLinesDetails(editor: Editor): Promise<{ fenceMarks: number; bodyMarks: number; allUseConcealLines: boolean }> {
+  return editor.lua<{ fenceMarks: number; bodyMarks: number; allUseConcealLines: boolean }>(`
+    local buf = vim.api.nvim_get_current_buf()
+    local nss = vim.api.nvim_get_namespaces()
+    local f_marks = nss["mmdtoimg.fences"] and vim.api.nvim_buf_get_extmarks(buf, nss["mmdtoimg.fences"], 0, -1, { details = true }) or {}
+    local b_marks = nss["mmdtoimg.fences.body"] and vim.api.nvim_buf_get_extmarks(buf, nss["mmdtoimg.fences.body"], 0, -1, { details = true }) or {}
+    local all = true
+    for _, m in ipairs(f_marks) do
+      if m[4].conceal_lines ~= "" then all = false end
+    end
+    for _, m in ipairs(b_marks) do
+      if m[4].conceal_lines ~= "" then all = false end
+    end
+    return { fenceMarks = #f_marks, bodyMarks = #b_marks, allUseConcealLines = all }
+  `)
+}
+
+export async function getModalState(editor: Editor): Promise<ModalSnapshot> {
+  return editor.lua<ModalSnapshot>(`
+    local viewer = require("mmdtoimg").viewer
+    local active = viewer and viewer.modal and viewer.modal.active or nil
+    if not active or active.closed then
+      return { open = false }
+    end
+    local st = active.vp and viewer.viewport.status(active.vp) or nil
+    return {
+      open = true,
+      buf = active.buf,
+      win = active.win,
+      pngPath = active.png_path,
+      loadingHires = active.loading_hires == true,
+      title = active.title,
+      footer = active.footer,
+      zoomPct = st and st.zoom_pct or nil,
+      cx = active.vp and active.vp.cx or nil,
+      cy = active.vp and active.vp.cy or nil,
+      imgW = active.vp and active.vp.img_w or nil,
+      imgH = active.vp and active.vp.img_h or nil,
+      kittyImgId = active.kitty_img and active.kitty_img.id or nil,
+      kittyImgSent = active.kitty_img and active.kitty_img.sent or nil,
+    }
+  `)
+}
+
+export async function resizeUi(editor: Editor, cols: number, rows: number): Promise<void> {
+  await editor.request('nvim_ui_try_resize', [cols, rows])
 }
 
 export interface NoticeEntry {

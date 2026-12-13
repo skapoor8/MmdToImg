@@ -22,6 +22,10 @@ COMMANDS                                                   *mmdtoimg-commands*
     Render all .mmd files beneath the directory, Git root, or current directory.
     Skip .git, node_modules, target, and .cache directories.
 
+:MmdToImgView [path]                                        *:MmdToImgView*
+    Open the interactive zoom and pan modal viewer for the Mermaid fence,
+    Markdown SVG/PNG link, or .mmd buffer under the cursor, or an explicit path.
+
 CONFIGURATION                                              *mmdtoimg-config*
 >
     require("mmdtoimg").setup({
@@ -33,8 +37,14 @@ CONFIGURATION                                              *mmdtoimg-config*
         scale = 2,
         max_png_rgba = 12 * 1024 * 1024,
         max_png_dimension = 2400,
-        inline_max_png_rgba = 4 * 1024 * 1024,
-        inline_max_png_dimension = 1600,
+        inline_max_png_rgba = 8 * 1024 * 1024,
+        inline_max_png_dimension = 2400,
+        inline_max_height_ratio = 0.75,
+        viewer_max_png_rgba = 24 * 1024 * 1024,
+        viewer_max_png_dimension = 3600,
+        viewer_max_zoom = 8,
+        viewer_crop_backend = "auto",
+        viewer_keymap = "<leader>mv",
         max_concurrency = 3,
         timeout = 120000,
         -- light_config = "/path/to/light.json",
@@ -46,9 +56,12 @@ CONFIGURATION                                              *mmdtoimg-config*
 Set auto_render to false to disable rendering .mmd files on save.
 Inline previews refresh automatically unless inline_mermaid is false.
 Scale multiplies the PNG resolution. max_png_rgba and max_png_dimension clamp
-standalone PNGs; inline_max_png_rgba and inline_max_png_dimension apply
-tighter terminal-safe limits to inline previews. max_concurrency bounds
-parallel render workers (default 3). Timeout is milliseconds per CLI command.
+standalone PNGs; inline_max_png_rgba, inline_max_png_dimension, and
+inline_max_height_ratio bound inline previews to full usable buffer width and
+a fraction of window height; viewer_max_png_rgba, viewer_max_png_dimension,
+viewer_max_zoom, viewer_crop_backend, and viewer_keymap configure the modal
+viewer. max_concurrency bounds parallel render workers (default 3). Timeout is
+milliseconds per CLI command.
 Custom Mermaid configurations must produce the same layout for both themes.
 
 Set theme = "nvim" to use the active Normal, Function, Comment, String, Type,
@@ -89,8 +102,29 @@ Failed inline renders display MmdToImgError virtual lines without concealing
 source. The Markdown source is not changed. Window conceal settings are
 restored when editing source or disabling inline previews.
 Inline images use MmdToImg's configuration-aware cache, not adjacent files.
-All renderer settings apply, exactly as for .mmd files. Images fit the usable
-window area including number/sign columns. A supported terminal is required.
+All renderer settings apply, exactly as for .mmd files. Inline rendering
+composes the generic image_viewer module (lua/image_viewer/) so images use
+full usable buffer text width up to inline_max_height_ratio of window height.
+On Neovim 0.11.4+, fence delimiters and wrapped long-line blocks use
+conceal_lines so no trailing blank rows appear below the preview. A supported
+terminal is required.
+
+MODAL VIEWER                                               *mmdtoimg-viewer*
+
+Run :MmdToImgView [path] or press viewer_keymap (default <leader>mv) to open
+the interactive modal viewer backed by image_viewer and Snacks.win. Keys:
+  + / =         Zoom in
+  - / _         Zoom out
+  h j k l       Pan (H J K L for fast pan, arrow keys supported)
+  0 / f         Reset to fit window
+  1             Jump to 1:1 pixel scale
+  q / <Esc>     Close modal and release terminal image placement
+
+The modal displays cached inline PNGs immediately and upgrades in the
+background to a high-resolution viewer render while preserving zoom and pan.
+Kitty Graphics Protocol source-rectangle cropping (x, y, w, h, c, r) is used
+when placeholders are supported; otherwise (or when viewer_crop_backend =
+"magick"), asynchronous ImageMagick cropping is used.
 An optional inline_source_visible(buf, first, last) callback overrides the
 fallback visibility rule. Fence rows are one-based and inclusive. Return true
 for source, false for preview, or nil for the default behavior. This preserves

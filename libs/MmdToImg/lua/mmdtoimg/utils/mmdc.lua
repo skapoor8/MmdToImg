@@ -32,7 +32,8 @@ function M.scale_from_svg(svg_text, settings)
 		tonumber(dims[4]),
 		settings.scale,
 		settings.max_png_rgba,
-		settings.max_png_dimension
+		settings.max_png_dimension,
+		settings.target_pixel_width
 	)
 end
 
