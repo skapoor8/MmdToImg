@@ -28,7 +28,7 @@ bdd.describe("Given RenderService queued jobs", function()
 			get_settings = function()
 				return theme.snapshot(options, root)
 			end,
-			notify = function(msg)
+			on_error = function(msg)
 				notices[#notices + 1] = msg
 			end,
 			system = function(args, _, callback)

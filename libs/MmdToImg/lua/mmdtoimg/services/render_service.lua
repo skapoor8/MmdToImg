@@ -1,72 +1,34 @@
--- Stateful Mermaid render queue and asynchronous mmdc subprocess pipeline.
+-- Stateful Mermaid render queue and asynchronous mmdc pipeline service.
 local config = require("mmdtoimg.config")
+local mmdc = require("mmdtoimg.utils.mmdc")
 local outputs = require("mmdtoimg.utils.outputs")
-local png = require("mmdtoimg.utils.png")
 local svg = require("mmdtoimg.utils.svg")
+local Service = require("mmdtoimg.services.service")
 
 local uv = vim.uv
-
-local RenderService = {}
-RenderService.__index = RenderService
 
 local function read_text(path)
 	return table.concat(vim.fn.readfile(path), "\n")
 end
 
-function RenderService.new(deps)
-	local self = setmetatable({}, RenderService)
-	self._deps = deps or {}
-	self._pending = {}
-	self._queue = {}
-	self._active = false
-	return self
-end
-
-function RenderService:_notify(message, level)
-	local notify = self._deps.notify or vim.notify
-	notify(message, level)
-end
-
-function RenderService:_system(cmd, opts, on_exit)
-	local system = self._deps.system or vim.system
-	return system(cmd, opts, on_exit)
-end
-
-function RenderService:_execute(job, finish)
+local function execute_job(self, job, finish)
 	local temp = vim.fn.tempname()
 	local settings = job.settings
 	local base = job.path:gsub("%.mmd$", "")
+	local system = self.deps.system or vim.system
+
 	local function done(err)
 		vim.fn.delete(temp, "rf")
 		if err then
-			self:_notify("MmdToImg: " .. err, vim.log.levels.ERROR)
-		elseif self._deps.on_rendered then
-			self._deps.on_rendered()
+			self:emit("error", err)
+		else
+			self:emit("rendered", job.path)
 		end
 		finish(err)
 	end
-	local svg_commands = {}
+
+	local commands = {}
 	local png_added = false
-	local function make_args(theme, ext, scale)
-		local args = {
-			settings.command,
-			"-i",
-			temp .. "/source.mmd",
-			"-o",
-			temp .. "/" .. theme .. "." .. ext,
-			"-c",
-			temp .. "/" .. theme .. ".json",
-			"-b",
-			settings.themes[theme].background,
-		}
-		if settings.puppeteer then
-			vim.list_extend(args, { "-p", temp .. "/puppeteer.json" })
-		end
-		if ext == "png" then
-			vim.list_extend(args, { "-s", tostring(scale) })
-		end
-		return args
-	end
 	local prepared, prepare_err = pcall(function()
 		vim.fn.mkdir(temp, "p")
 		assert(uv.fs_copyfile(job.path, temp .. "/source.mmd"))
@@ -76,30 +38,21 @@ function RenderService:_execute(job, finish)
 		for _, theme in ipairs({ "light", "dark" }) do
 			local cfg = temp .. "/" .. theme .. ".json"
 			vim.fn.writefile({ vim.json.encode(settings.themes[theme].config) }, cfg)
-			svg_commands[#svg_commands + 1] = make_args(theme, "svg")
+			commands[#commands + 1] = mmdc.build_args(settings, temp, theme, "svg")
 		end
 	end)
 	if not prepared then
 		done(tostring(prepare_err))
 		return
 	end
-	local commands = svg_commands
+
 	local function step(index)
 		if index > #commands and not png_added then
 			png_added = true
 			local ok, err = pcall(function()
-				local light_svg = read_text(temp .. "/light.svg")
-				local viewbox = light_svg:match('viewBox="([^"]+)"')
-				local dims = viewbox and vim.split(viewbox, "%s+", { trimempty = true }) or {}
-				local png_scale = png.scale(
-					tonumber(dims[3]),
-					tonumber(dims[4]),
-					settings.scale,
-					settings.max_png_rgba,
-					settings.max_png_dimension
-				)
+				local scale = mmdc.scale_from_svg(read_text(temp .. "/light.svg"), settings)
 				for _, theme in ipairs({ "light", "dark" }) do
-					commands[#commands + 1] = make_args(theme, "png", png_scale)
+					commands[#commands + 1] = mmdc.build_args(settings, temp, theme, "png", scale)
 				end
 			end)
 			if not ok then
@@ -119,7 +72,7 @@ function RenderService:_execute(job, finish)
 			return
 		end
 		local ok, err = pcall(function()
-			return self:_system(commands[index], { text = true, timeout = settings.timeout }, function(result)
+			return system(commands[index], { text = true, timeout = settings.timeout }, function(result)
 				vim.schedule(function()
 					if result.code ~= 0 then
 						done(
@@ -141,77 +94,87 @@ function RenderService:_execute(job, finish)
 	step(1)
 end
 
-function RenderService:_run_next()
-	if self._active or #self._queue == 0 then
+local function run_next(self)
+	if self.state.active or #self.state.queue == 0 then
 		return
 	end
-	self._active = true
-	local job = table.remove(self._queue, 1)
-	self._pending[job.path] = nil
-	self:_execute(job, function(err)
-		self._active = false
+	self.state.active = true
+	local job = table.remove(self.state.queue, 1)
+	self.state.pending[job.path] = nil
+	execute_job(self, job, function(err)
+		self.state.active = false
 		for _, callback in ipairs(job.callbacks) do
 			local ok, callback_err = pcall(callback, err)
 			if not ok then
-				self:_notify("MmdToImg: " .. tostring(callback_err), vim.log.levels.ERROR)
+				self:emit("error", tostring(callback_err))
 			end
 		end
-		self:_run_next()
+		run_next(self)
 	end)
 end
 
-function RenderService:render(path, callback, settings)
-	path = vim.fs.normalize(vim.fn.fnamemodify(path or vim.api.nvim_buf_get_name(0), ":p"))
-	if not path:match("%.mmd$") or vim.fn.filereadable(path) ~= 1 then
-		error("MmdToImg requires an existing .mmd file: " .. path)
-	end
-	settings = settings or assert(self._deps.get_settings, "get_settings dependency is required")()
-	local job = self._pending[path]
-	if not job then
-		job = { path = path, callbacks = {} }
-		self._pending[path] = job
-		self._queue[#self._queue + 1] = job
-	end
-	job.settings = settings
-	if callback then
-		job.callbacks[#job.callbacks + 1] = callback
-	end
-	self:_run_next()
-end
+return Service.define({
+	name = "RenderService",
+	initial_state = function()
+		return {
+			active = false,
+			queue = {},
+			pending = {},
+		}
+	end,
+	methods = {
+		render = function(self, path, callback, settings)
+			path = vim.fs.normalize(vim.fn.fnamemodify(path or vim.api.nvim_buf_get_name(0), ":p"))
+			if not path:match("%.mmd$") or vim.fn.filereadable(path) ~= 1 then
+				error("MmdToImg requires an existing .mmd file: " .. path)
+			end
+			settings = settings or assert(self.deps.get_settings, "get_settings dependency is required")()
+			local job = self.state.pending[path]
+			if not job then
+				job = { path = path, callbacks = {} }
+				self.state.pending[path] = job
+				self.state.queue[#self.state.queue + 1] = job
+			end
+			job.settings = settings
+			if callback then
+				job.callbacks[#job.callbacks + 1] = callback
+			end
+			run_next(self)
+		end,
 
-function RenderService:render_all(dir, callback)
-	dir = vim.fn.fnamemodify(dir or vim.fs.root(0, ".git") or uv.cwd(), ":p")
-	local files = {}
-	local function scan(path)
-		for name, kind in vim.fs.dir(path) do
-			local child = path .. "/" .. name
-			if kind == "directory" and not config.EXCLUDED_DIRS[name] then
-				scan(child)
-			elseif kind == "file" and name:match("%.mmd$") then
-				files[#files + 1] = child
+		render_all = function(self, dir, callback)
+			dir = vim.fn.fnamemodify(dir or vim.fs.root(0, ".git") or uv.cwd(), ":p")
+			local files = {}
+			local function scan(path)
+				for name, kind in vim.fs.dir(path) do
+					local child = path .. "/" .. name
+					if kind == "directory" and not config.EXCLUDED_DIRS[name] then
+						scan(child)
+					elseif kind == "file" and name:match("%.mmd$") then
+						files[#files + 1] = child
+					end
+				end
 			end
-		end
-	end
-	scan(dir)
-	table.sort(files)
-	local remaining, failures = #files, {}
-	if remaining == 0 then
-		if callback then
-			callback(nil, 0)
-		end
-		return
-	end
-	for _, file in ipairs(files) do
-		self:render(file, function(err)
-			if err then
-				failures[#failures + 1] = file .. ": " .. err
+			scan(dir)
+			table.sort(files)
+			local remaining, failures = #files, {}
+			if remaining == 0 then
+				if callback then
+					callback(nil, 0)
+				end
+				return
 			end
-			remaining = remaining - 1
-			if remaining == 0 and callback then
-				callback(#failures > 0 and table.concat(failures, "\n") or nil, #files)
+			for _, file in ipairs(files) do
+				self:render(file, function(err)
+					if err then
+						failures[#failures + 1] = file .. ": " .. err
+					end
+					remaining = remaining - 1
+					if remaining == 0 and callback then
+						callback(#failures > 0 and table.concat(failures, "\n") or nil, #files)
+					end
+				end)
 			end
-		end)
-	end
-end
-
-return RenderService
+		end,
+	},
+})

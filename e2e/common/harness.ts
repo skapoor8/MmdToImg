@@ -166,7 +166,7 @@ export async function setVisibilityPolicy(
         return active[tostring(first)]
       end,
     })
-    require("mmdtoimg.ui.inline_preview").visibility(vim.api.nvim_get_current_buf())
+    require("mmdtoimg").ui.inline_preview:visibility(vim.api.nvim_get_current_buf())
     `,
     policyByFirstRow
       ? Object.fromEntries(Object.entries(policyByFirstRow).map(([k, v]) => [String(k), v]))
@@ -182,7 +182,8 @@ export async function scrollUpToTop(editor: Editor): Promise<{
   mappingClearedAfterDetach: boolean
 }> {
   return editor.lua(`
-    local scroll = require("mmdtoimg.ui.scroll_guard")
+    local mmd = require("mmdtoimg")
+    local scroll = mmd.ui.ScrollGuard
     local buf = vim.api.nvim_get_current_buf()
     local win = vim.api.nvim_get_current_win()
     vim.cmd("resize 10")
@@ -205,7 +206,7 @@ export async function scrollUpToTop(editor: Editor): Promise<{
       end
     end
     local reached = vim.fn.line("w0") == 1
-    scroll.detach(buf)
+    mmd.ui.inline_preview.state.scroll_guard:unmount(buf)
     local cleared = vim.fn.maparg("<C-y>", "n") == ""
     return {
       reachedTop = reached,

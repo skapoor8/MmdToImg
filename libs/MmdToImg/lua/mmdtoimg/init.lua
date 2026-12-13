@@ -1,13 +1,16 @@
 -- Public plugin entry point for MmdToImg: wiring, user commands, and autocmds.
 local Config = require("mmdtoimg.config")
 local Fence = require("mmdtoimg.utils.fence")
+local Mmdc = require("mmdtoimg.utils.mmdc")
 local Outputs = require("mmdtoimg.utils.outputs")
 local Png = require("mmdtoimg.utils.png")
 local Resolver = require("mmdtoimg.utils.resolver")
 local Svg = require("mmdtoimg.utils.svg")
 local Theme = require("mmdtoimg.utils.theme")
+local Service = require("mmdtoimg.services.service")
 local RenderService = require("mmdtoimg.services.render_service")
 local SnacksService = require("mmdtoimg.services.snacks_service")
+local Component = require("mmdtoimg.ui.component")
 local InlinePreview = require("mmdtoimg.ui.inline_preview")
 local InlineView = require("mmdtoimg.ui.inline_view")
 local ScrollGuard = require("mmdtoimg.ui.scroll_guard")
@@ -17,27 +20,7 @@ local options = Config.merge(nil, nil)
 
 local M = {}
 
-M.defaults = Config.defaults
-M.config = Config
-M.utils = {
-	fence = Fence,
-	outputs = Outputs,
-	png = Png,
-	resolver = Resolver,
-	svg = Svg,
-	theme = Theme,
-}
-M.services = {
-	render = RenderService,
-	snacks = SnacksService,
-}
-M.ui = {
-	inline_preview = InlinePreview,
-	inline_view = InlineView,
-	scroll_guard = ScrollGuard,
-}
-
-M.png_scale = Png.scale
+local inline_preview = InlinePreview.new()
 
 local snacks_service = SnacksService.new({
 	get_options = function()
@@ -46,8 +29,8 @@ local snacks_service = SnacksService.new({
 	resolve = function(file, src)
 		return M.resolve(file, src)
 	end,
-	setup_inline = function(image)
-		InlinePreview.setup(M, options, plugin_dir, image)
+	on_attached = function(image)
+		inline_preview:configure(M, options, plugin_dir, image)
 	end,
 })
 
@@ -55,10 +38,41 @@ local render_service = RenderService.new({
 	get_settings = function()
 		return M.settings()
 	end,
+	on_error = function(err)
+		vim.notify("MmdToImg: " .. err, vim.log.levels.ERROR)
+	end,
 	on_rendered = function()
 		M.refresh()
 	end,
 })
+
+M.defaults = Config.defaults
+M.config = Config
+M.utils = {
+	fence = Fence,
+	mmdc = Mmdc,
+	outputs = Outputs,
+	png = Png,
+	resolver = Resolver,
+	svg = Svg,
+	theme = Theme,
+}
+M.services = {
+	base = Service,
+	render = render_service,
+	snacks = snacks_service,
+	RenderService = RenderService,
+	SnacksService = SnacksService,
+}
+M.ui = {
+	component = Component,
+	inline_preview = inline_preview,
+	InlinePreview = InlinePreview,
+	InlineView = InlineView,
+	ScrollGuard = ScrollGuard,
+}
+
+M.png_scale = Png.scale
 
 function M.settings()
 	return Theme.snapshot(options, plugin_dir)
@@ -87,7 +101,7 @@ end
 function M.setup(opts)
 	options = Config.merge(options, opts)
 	if not options.snacks then
-		InlinePreview.stop()
+		inline_preview:stop()
 	end
 	vim.api.nvim_create_user_command("MmdToImg", function(args)
 		M.render(args.args ~= "" and args.args or nil)

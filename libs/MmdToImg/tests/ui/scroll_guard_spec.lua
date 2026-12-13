@@ -1,13 +1,14 @@
 local bdd = require("tests.bdd")
-local scroll = require("mmdtoimg.ui.scroll_guard")
+local ScrollGuard = require("mmdtoimg.ui.scroll_guard")
 
-bdd.describe("Given scroll_guard on a buffer with concealed and virtual rows", function()
+bdd.describe("Given ScrollGuard UI component on a buffer with concealed and virtual rows", function()
 	-- fixtures ------------------------------------------------------------------
 
 	local original_buf
 	local original_height
 	local saved
 	local buf
+	local guard
 	local ns = vim.api.nvim_create_namespace("mmdtoimg.scroll.test")
 
 	bdd.before_each(function()
@@ -21,10 +22,11 @@ bdd.describe("Given scroll_guard on a buffer with concealed and virtual rows", f
 		}
 		vim.cmd.enew()
 		buf = vim.api.nvim_get_current_buf()
+		guard = ScrollGuard.new()
 	end)
 
 	bdd.after_each(function()
-		scroll.detach(buf)
+		guard:unmount_all()
 		if buf and vim.api.nvim_buf_is_valid(buf) then
 			vim.api.nvim_buf_delete(buf, { force = true })
 		end
@@ -39,41 +41,43 @@ bdd.describe("Given scroll_guard on a buffer with concealed and virtual rows", f
 
 	-- tests ---------------------------------------------------------------------
 
-	bdd.it("when attached and detached, then existing user mappings stay intact and added mappings clean up", function()
+	bdd.it("when mounted and unmounted, then existing user mappings stay intact and added mappings clean up", function()
 		-- Arrange
 		vim.keymap.set("n", "<C-y>", "k", { buffer = buf })
 		vim.b[buf].snacks_scroll = true
 
 		-- Act & Assert: preserve user mapping, pause snacks_scroll
-		scroll.attach(buf)
+		guard:mount(buf)
 		assert(vim.fn.maparg("<C-y>", "n") == "k", "User scrolling mappings must be preserved")
 		if vim.fn.has("nvim-0.11.4") == 1 then
+			assert(guard:is_mounted(buf))
 			assert(vim.b[buf].snacks_scroll == false, "Animated native scrolling must not bypass the guard")
 		end
-		scroll.detach(buf)
+		guard:unmount(buf)
+		assert(not guard:is_mounted(buf))
 		assert(vim.b[buf].snacks_scroll == true)
 		assert(vim.fn.maparg("<C-y>", "n") == "k")
 
-		-- Act & Assert: attach without user mapping installs both guarded mappings with native counts
+		-- Act & Assert: mount without user mapping installs both guarded mappings with native counts
 		vim.keymap.del("n", "<C-y>", { buffer = buf })
-		scroll.attach(buf)
+		guard:mount(buf)
 		if vim.fn.has("nvim-0.11.4") == 1 then
 			assert(type(vim.fn.maparg("<C-y>", "n", false, true).callback) == "function")
 			assert(type(vim.fn.maparg("<ScrollWheelUp>", "n", false, true).callback) == "function")
-			local native = scroll.up
+			local native = guard.scroll_up
 			local counts = {}
-			scroll.up = function(_, count)
+			guard.scroll_up = function(_, _, count)
 				counts[#counts + 1] = count
 			end
 			vim.fn.maparg("<C-y>", "n", false, true).callback()
 			vim.fn.maparg("<ScrollWheelUp>", "n", false, true).callback()
-			scroll.up = native
+			guard.scroll_up = native
 			assert(
 				counts[1] == 1 and counts[2] == (tonumber(vim.o.mousescroll:match("ver:(%d+)")) or 3),
 				"Key and mouse mappings must retain their native scroll amounts"
 			)
 		end
-		scroll.detach(buf)
+		guard:unmount(buf)
 		assert(vim.fn.maparg("<C-y>", "n") == "" and vim.fn.maparg("<ScrollWheelUp>", "n") == "")
 	end)
 
@@ -117,7 +121,7 @@ bdd.describe("Given scroll_guard on a buffer with concealed and virtual rows", f
 						break
 					end
 					local before = vim.fn.winsaveview()
-					scroll.up(vim.api.nvim_get_current_win(), 1)
+					ScrollGuard.up(vim.api.nvim_get_current_win(), 1)
 					-- Full redraw reproduces the worst form of the upstream bug.
 					vim.cmd("redraw!")
 					local after = vim.fn.winsaveview()

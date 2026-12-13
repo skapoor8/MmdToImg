@@ -1,9 +1,9 @@
 local bdd = require("tests.bdd")
 local helpers = require("tests.helpers")
 local plugin = require("mmdtoimg")
-local inline = require("mmdtoimg.ui.inline_preview")
+local InlinePreview = require("mmdtoimg.ui.inline_preview")
 
-bdd.describe("Given inline Mermaid preview orchestration", function()
+bdd.describe("Given InlinePreview UI component orchestration", function()
 	-- fixtures ------------------------------------------------------------------
 
 	local root = vim.uv.cwd()
@@ -12,6 +12,7 @@ bdd.describe("Given inline Mermaid preview orchestration", function()
 	local saved_cursor
 	local saved_background
 	local created_bases
+	local preview
 	local buf
 
 	bdd.before_each(function()
@@ -20,11 +21,12 @@ bdd.describe("Given inline Mermaid preview orchestration", function()
 		saved_background = vim.o.background
 		vim.wo.conceallevel, vim.wo.concealcursor = 0, ""
 		created_bases = {}
+		preview = InlinePreview.new()
 		buf = nil
 	end)
 
 	bdd.after_each(function()
-		inline.stop()
+		preview:stop()
 		vim.api.nvim_get_mode = original_mode
 		vim.o.background = saved_background
 		vim.wo.conceallevel, vim.wo.concealcursor = saved_level, saved_cursor
@@ -55,7 +57,7 @@ bdd.describe("Given inline Mermaid preview orchestration", function()
 					callbacks[#callbacks + 1] = cb
 				end,
 			}
-			inline.setup(fake, opts, root, backend)
+			preview:configure(fake, opts, root, backend)
 			source = { "# Diagram", "", "```mermaid", "flowchart LR", "A --> B", "```", "after" }
 			vim.cmd.enew()
 			buf = vim.api.nvim_get_current_buf()
@@ -68,7 +70,7 @@ bdd.describe("Given inline Mermaid preview orchestration", function()
 			"when rendered in normal mode, then placement fits bounds, anchors below opening fence, and preserves source",
 			function()
 				-- Act
-				inline.update(buf)
+				preview:render(buf)
 				assert(#calls == 1)
 				local base = calls[1]:gsub("%.mmd$", "")
 				callbacks[1]()
@@ -84,7 +86,7 @@ bdd.describe("Given inline Mermaid preview orchestration", function()
 					"Image range must exclude both fences"
 				)
 				assert(backend_state.placements[1].src == base .. "." .. vim.o.background .. ".png")
-				local width, height = inline.bounds(buf)
+				local width, height = preview:bounds(buf)
 				assert(
 					backend_state.placements[1].opts.max_width == width
 						and backend_state.placements[1].opts.max_height == height
@@ -97,19 +99,19 @@ bdd.describe("Given inline Mermaid preview orchestration", function()
 			"when moving the cursor inside the fence, then normal mode preserves the image and insert mode removes it",
 			function()
 				-- Arrange
-				inline.update(buf)
+				preview:render(buf)
 				callbacks[1]()
 
 				-- Act & Assert: normal mode keeps placement
 				vim.api.nvim_win_set_cursor(0, { 4, 0 })
-				inline.visibility(buf)
+				preview:visibility(buf)
 				assert(backend_state.closed == 0, "Normal-mode movement must preserve the Mermaid image")
 
 				-- Act & Assert: insert mode closes placement and suppresses re-display
 				vim.api.nvim_get_mode = function()
 					return { mode = "i" }
 				end
-				inline.visibility(buf)
+				preview:visibility(buf)
 				assert(backend_state.closed > 0, "Entering the fence must remove the image and all concealment")
 				callbacks[#callbacks]()
 				assert(#backend_state.placements == 1, "Editing the fence must show source, not an image")
@@ -118,11 +120,11 @@ bdd.describe("Given inline Mermaid preview orchestration", function()
 
 		bdd.it("when renderer options change, then the inline cache key invalidates", function()
 			-- Arrange
-			local key = inline.key("flowchart LR\nA --> B")
+			local key = preview:key("flowchart LR\nA --> B")
 
 			-- Act
 			opts.scale = 3
-			local updated = inline.key("flowchart LR\nA --> B")
+			local updated = preview:key("flowchart LR\nA --> B")
 
 			-- Assert
 			assert(updated ~= key, "Renderer changes must invalidate cache")
@@ -141,13 +143,13 @@ bdd.describe("Given inline Mermaid preview orchestration", function()
 			end)
 
 			-- Act & Assert: opt-out lets Snacks handle all matches and ignores stale callbacks
-			inline.update(buf)
+			preview:render(buf)
 			callbacks[1]()
 			opts.inline_mermaid = false
 			backend.doc.find(buf, function(result)
 				assert(#result == 2)
 			end)
-			inline.update(buf)
+			preview:render(buf)
 			callbacks[1]()
 			assert(#backend_state.placements == 1, "Stale callbacks must not replace updated buffer")
 
@@ -193,18 +195,18 @@ bdd.describe("Given inline Mermaid preview orchestration", function()
 			"```",
 		})
 		vim.api.nvim_win_set_cursor(0, { 2, 0 })
-		inline.setup(fake_plugin, fake_opts, root, backend)
+		preview:configure(fake_plugin, fake_opts, root, backend)
 
 		-- Act
-		inline.update(buf)
+		preview:render(buf)
 		assert(backend_state.sent_count == 1, "Initial display must send image once")
 		mode = "i"
-		inline.visibility(buf)
+		preview:visibility(buf)
 		for _, img in pairs(backend_state.images) do
 			assert(img.sent == false, "Closing the last placement must reset img.sent to false")
 		end
 		mode = "n"
-		inline.visibility(buf)
+		preview:visibility(buf)
 
 		-- Assert
 		assert(
@@ -247,10 +249,10 @@ bdd.describe("Given inline Mermaid preview orchestration", function()
 			"```",
 		})
 		vim.api.nvim_win_set_cursor(0, { 1, 0 })
-		inline.setup(fake_plugin, fake_opts, root, backend)
+		preview:configure(fake_plugin, fake_opts, root, backend)
 
 		-- Act & Assert: failure renders formatted error without placement
-		inline.update(buf)
+		preview:render(buf)
 		local lines = helpers.read_error_lines(buf)
 		assert(#backend_state.placements == 0, "Failed render must not create a placement")
 		assert(#lines == 2 and lines[1]:find("MmdToImg: Mermaid render failed", 1, true))
@@ -258,16 +260,16 @@ bdd.describe("Given inline Mermaid preview orchestration", function()
 
 		-- Act & Assert: unchanged refresh reuses cached error
 		local calls_before = render_calls
-		inline.update(buf)
+		preview:render(buf)
 		assert(render_calls == calls_before, "Unchanged failed block must not re-run renderer")
 
 		-- Act & Assert: insert mode hides error, normal mode restores cached error
 		vim.api.nvim_win_set_cursor(0, { 3, 0 })
 		mode = "i"
-		inline.visibility(buf)
+		preview:visibility(buf)
 		assert(#helpers.read_error_lines(buf) == 0, "Edit mode must hide error virt_lines")
 		mode = "n"
-		inline.visibility(buf)
+		preview:visibility(buf)
 		assert(#helpers.read_error_lines(buf) == 2 and render_calls == calls_before)
 
 		-- Act & Assert: fixing block clears error and creates placement
@@ -278,7 +280,7 @@ bdd.describe("Given inline Mermaid preview orchestration", function()
 			"  A[" .. unique .. "] --> B[Fixed]",
 			"```",
 		})
-		inline.update(buf)
+		preview:render(buf)
 		assert(#helpers.read_error_lines(buf) == 0, "Fixed block must clear error extmarks")
 		assert(#backend_state.placements == 1, "Fixed block must create an image placement")
 	end)
@@ -328,8 +330,8 @@ bdd.describe("Given inline Mermaid preview orchestration", function()
 		end
 
 		-- Act & Assert
-		inline.setup(fake, opts, root, backend)
-		inline.update(buf)
+		preview:configure(fake, opts, root, backend)
+		preview:render(buf)
 		assert(
 			backend_state.active_by_row[2] == 1 and backend_state.active_by_row[6] == 1,
 			"nil policy must fall back to normal-mode previews"
@@ -366,7 +368,7 @@ bdd.describe("Given inline Mermaid preview orchestration", function()
 		)
 
 		local created_before = #backend_state.placements
-		inline.update(buf)
+		preview:render(buf)
 		assert(#backend_state.placements == created_before, "Unchanged visibility must preserve placements")
 		assert(calls > 0)
 	end)
@@ -374,17 +376,18 @@ bdd.describe("Given inline Mermaid preview orchestration", function()
 	bdd.describe("Given automatic editor autocmd integration via plugin.setup", function()
 		local original_snacks
 		local original_render
-		local original_update
+		local original_component_render
 		local saved_normal
 		local backend
 		local backend_state
 		local renders
 		local source
+		local live_preview = plugin.ui.inline_preview
 
 		bdd.before_each(function()
 			original_snacks = package.loaded.snacks
 			original_render = plugin.render
-			original_update = inline.update
+			original_component_render = live_preview.render
 			saved_normal = vim.api.nvim_get_hl(0, { name = "Normal" })
 			backend, backend_state = helpers.fake_snacks_backend()
 			package.loaded.snacks = { did_setup = true, config = { image = {} }, image = backend }
@@ -414,10 +417,10 @@ bdd.describe("Given inline Mermaid preview orchestration", function()
 		end)
 
 		bdd.after_each(function()
-			inline.stop()
+			live_preview:stop()
 			vim.api.nvim_set_hl(0, "Normal", saved_normal)
 			plugin.render = original_render
-			inline.update = original_update
+			live_preview.render = original_component_render
 			package.loaded.snacks = original_snacks
 			plugin.setup({ auto_render = false, snacks = true, inline_mermaid = true, theme = "default" })
 		end)
@@ -436,11 +439,11 @@ bdd.describe("Given inline Mermaid preview orchestration", function()
 		bdd.it("when attach_snacks runs repeatedly, then deferred updates coalesce and preserve placements", function()
 			-- Arrange
 			local updates = 0
-			inline.update = function(target)
+			live_preview.render = function(self, target, props)
 				if target == buf then
 					updates = updates + 1
 				end
-				return original_update(target)
+				return original_component_render(self, target, props)
 			end
 			local placement_count = #backend_state.placements
 
@@ -526,14 +529,14 @@ bdd.describe("Given inline Mermaid preview orchestration", function()
 
 				-- Act & Assert: stop cancels pending debounced timer
 				local updates = 0
-				inline.update = function(target)
+				live_preview.render = function(self, target, props)
 					if target == buf then
 						updates = updates + 1
 					end
-					return original_update(target)
+					return original_component_render(self, target, props)
 				end
-				inline.setup(plugin, { snacks = true, inline_mermaid = true }, root, backend)
-				inline.stop()
+				live_preview:configure(plugin, { snacks = true, inline_mermaid = true }, root, backend)
+				live_preview:stop()
 				vim.wait(250, function()
 					return false
 				end)
