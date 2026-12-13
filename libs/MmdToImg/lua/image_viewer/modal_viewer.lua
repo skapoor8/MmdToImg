@@ -236,28 +236,35 @@ function M:_render_magick(active, rect)
 	local opts = self:_options()
 	local cache_dir = opts.cache_dir or (vim.fn.stdpath("cache") .. "/image_viewer")
 	vim.fn.mkdir(cache_dir, "p")
-	local out_png = cache_dir .. "/crop-" .. tostring(active.id) .. ".png"
+	active.magick_seq = active.magick_seq + 1
+	local out_png = cache_dir .. "/crop-" .. tostring(active.id) .. "-" .. tostring(active.magick_seq) .. ".png"
 	local target_px_w = math.max(1, math.floor(rect.dst_cols * active.cell_w + 0.5))
 	local target_px_h = math.max(1, math.floor(rect.dst_rows * active.cell_h + 0.5))
 	local args = self.cropper.magick_args(active.png_path, out_png, rect, active.bg_hex, target_px_w, target_px_h)
 	local system = self.deps.system or vim.system
 	active.magick_running = true
-	active.magick_seq = active.magick_seq + 1
 
 	local function on_done(result)
 		vim.schedule(function()
 			active.magick_running = false
 			if active.closed then
+				pcall(vim.fn.delete, out_png)
 				return
 			end
 			if not result or result.code ~= 0 then
+				pcall(vim.fn.delete, out_png)
 				local msg = result and (result.stderr ~= "" and result.stderr or result.stdout) or "magick failed"
 				active.footer_error = vim.trim(tostring(msg)):gsub("\n.*", "")
 				self:_update_chrome(active)
 			else
 				active.footer_error = nil
+				local previous_file = active.magick_file
 				close_placement(active.magick_placement)
 				active.magick_placement = nil
+				if previous_file and previous_file ~= out_png then
+					pcall(vim.fn.delete, previous_file)
+				end
+				active.magick_file = out_png
 				if active.backend and active.backend.placement and type(active.backend.placement.new) == "function" then
 					set_blank_lines(active.buf, active.view_rows)
 					active.magick_placement = active.backend.placement.new(active.buf, out_png, {
@@ -429,6 +436,16 @@ function M:_resize_active(active)
 		return
 	end
 	local width, height, row, col = float_geometry()
+	local terminal = active.backend and active.backend.terminal or nil
+	local cell_w, cell_h = self.cropper.terminal_cell_size(terminal)
+	if
+		width == active.view_cols
+		and height == active.view_rows
+		and cell_w == active.cell_w
+		and cell_h == active.cell_h
+	then
+		return
+	end
 	pcall(vim.api.nvim_win_set_config, active.win, {
 		relative = "editor",
 		width = width,
@@ -438,8 +455,7 @@ function M:_resize_active(active)
 	})
 	active.view_cols = vim.api.nvim_win_get_width(active.win)
 	active.view_rows = vim.api.nvim_win_get_height(active.win)
-	local terminal = active.backend and active.backend.terminal or nil
-	active.cell_w, active.cell_h = self.cropper.terminal_cell_size(terminal)
+	active.cell_w, active.cell_h = cell_w, cell_h
 	if active.vp then
 		active.vp = self.viewport.resize(active.vp, active.view_cols, active.view_rows, active.cell_w, active.cell_h)
 		self:_render_active(active)
@@ -457,6 +473,10 @@ function M:close()
 	release_kitty_image(active)
 	close_placement(active.magick_placement)
 	active.magick_placement = nil
+	if active.magick_file then
+		pcall(vim.fn.delete, active.magick_file)
+		active.magick_file = nil
+	end
 	if active.snacks_win and type(active.snacks_win.close) == "function" then
 		pcall(function()
 			active.snacks_win:close()

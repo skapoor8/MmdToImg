@@ -97,6 +97,17 @@ bdd.describe("Given ModalViewer interactive float subcomponent", function()
 			assert(panned.x + panned.w <= 1600 and panned.y + panned.h <= 900)
 		end)
 
+		bdd.it("when resizing the window with unchanged dimensions, then no redundant Kitty request fires", function()
+			-- Arrange
+			local before_count = #backend_state.requests
+
+			-- Act
+			handle:resize()
+
+			-- Assert
+			assert(#backend_state.requests == before_count)
+		end)
+
 		bdd.it("when resizing the window, then terminal.request recomputes c, r, and crop coordinates", function()
 			-- Arrange
 			local saved_cols, saved_lines = vim.o.columns, vim.o.lines
@@ -243,10 +254,19 @@ bdd.describe("Given ModalViewer interactive float subcomponent", function()
 				)
 			end)
 
-			bdd.it("then the modal displays the updated viewport PNG", function()
-				assert(backend_state.active == 1)
-				assert(backend_state.placements[#backend_state.placements].src:match("crop%-") ~= nil)
-			end)
+			bdd.it(
+				"then the modal displays a versioned viewport PNG and cleans up prior temp files on update and close",
+				function()
+					assert(backend_state.active == 1)
+					local first_out = system_calls[1][#system_calls[1]]
+					local second_out = system_calls[2][#system_calls[2]]
+					assert(first_out ~= second_out, "Each magick render must use a distinct versioned temp path")
+					assert(vim.fn.filereadable(first_out) == 0, "Previous temp crop file must be deleted on update")
+					assert(backend_state.placements[#backend_state.placements].src == second_out)
+					handle:close()
+					assert(vim.fn.filereadable(second_out) == 0, "Active temp crop file must be deleted on close")
+				end
+			)
 		end)
 	end)
 end)
