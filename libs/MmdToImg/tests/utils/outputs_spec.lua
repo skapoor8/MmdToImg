@@ -119,4 +119,25 @@ bdd.describe("Given atomic output publication", function()
 			assert(not name:find("mmdtoimg", 1, true), "Staging or backup file leaked")
 		end
 	end)
+
+	bdd.it(
+		"when publish_png runs, then valid PNGs publish atomically and invalid PNGs fail without leaking staged files",
+		function()
+			-- Arrange
+			local dest = temp .. "/single.dark.png"
+
+			-- Act & Assert: valid publish
+			outputs.publish_png(staging .. "/dark.png", dest)
+			assert(helpers.read_bytes(dest) == helpers.MINIMAL_PNG .. "REPLACEMENT")
+
+			-- Act & Assert: invalid PNG rejected
+			helpers.write_bytes(staging .. "/bad.png", "not-a-png")
+			local ok = pcall(outputs.publish_png, staging .. "/bad.png", dest)
+			assert(not ok)
+			assert(helpers.read_bytes(dest) == helpers.MINIMAL_PNG .. "REPLACEMENT")
+			for name in vim.fs.dir(temp) do
+				assert(not name:find("mmdtoimg", 1, true), "Staging file leaked")
+			end
+		end
+	)
 end)

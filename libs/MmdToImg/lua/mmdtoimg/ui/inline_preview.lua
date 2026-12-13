@@ -1,4 +1,5 @@
 -- Inline Markdown Mermaid preview UI component composing InlineView and ScrollGuard.
+local config = require("mmdtoimg.config")
 local Component = require("mmdtoimg.ui.component")
 local InlineView = require("mmdtoimg.ui.inline_view")
 local ScrollGuard = require("mmdtoimg.ui.scroll_guard")
@@ -8,7 +9,18 @@ local theme_util = require("mmdtoimg.utils.theme")
 
 local function read_settings(self)
 	local s = self.state
-	return s.plugin.settings and s.plugin.settings() or theme_util.snapshot(s.options, s.plugin_dir)
+	local snapshot = s.plugin.settings and s.plugin.settings() or theme_util.snapshot(s.options, s.plugin_dir)
+	-- Apply tighter RGBA/dimension limits for inline previews to avoid exhausting terminal image storage.
+	local inline_snapshot = vim.deepcopy(snapshot)
+	local inline_rgba = s.options.inline_max_png_rgba or config.defaults.inline_max_png_rgba
+	local inline_dim = s.options.inline_max_png_dimension or config.defaults.inline_max_png_dimension
+	if inline_rgba and (not inline_snapshot.max_png_rgba or inline_rgba < inline_snapshot.max_png_rgba) then
+		inline_snapshot.max_png_rgba = inline_rgba
+	end
+	if inline_dim and (not inline_snapshot.max_png_dimension or inline_dim < inline_snapshot.max_png_dimension) then
+		inline_snapshot.max_png_dimension = inline_dim
+	end
+	return inline_snapshot
 end
 
 local function compute_editing(self, buf, blocks)
@@ -35,7 +47,49 @@ local function compute_editing(self, buf, blocks)
 	return hidden
 end
 
-local function owns_match(self, buf, match)
+local function viewport_ranges(buf)
+	local ranges = {}
+	for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+		local info = vim.fn.getwininfo(win)[1]
+		if info then
+			local height = math.max(1, info.height or 40)
+			local topline = math.max(1, info.topline or 1)
+			local botline = math.max(info.botline or topline, topline + height)
+			local margin = math.max(10, height)
+			ranges[#ranges + 1] = {
+				core_from = topline,
+				core_to = botline,
+				from = math.max(1, topline - margin),
+				to = botline + margin,
+			}
+		end
+	end
+	return ranges
+end
+
+local function block_in_ranges(block, ranges)
+	local in_window, in_core = false, false
+	for _, r in ipairs(ranges) do
+		if block.last >= r.from and block.first <= r.to then
+			in_window = true
+		end
+		if block.last >= r.core_from and block.first <= r.core_to then
+			in_core = true
+		end
+	end
+	return in_window, in_core
+end
+
+local function cached_blocks(self, buf)
+	local tick = vim.api.nvim_buf_get_changedtick(buf)
+	local buf_state = self:get_state(buf)
+	if buf_state and buf_state.tick == tick and buf_state.blocks then
+		return buf_state.blocks
+	end
+	return fence.blocks(vim.api.nvim_buf_get_lines(buf, 0, -1, false))
+end
+
+local function owns_range(self, buf, row_start, row_end)
 	local options = self.state.options
 	if
 		not options
@@ -44,21 +98,54 @@ local function owns_match(self, buf, match)
 		or not vim.api.nvim_buf_is_valid(buf)
 		or not vim.api.nvim_buf_is_loaded(buf)
 		or vim.bo[buf].filetype ~= "markdown"
-		or match.lang ~= "mermaid"
-		or match.type ~= "chart"
-		or not match.range
 	then
 		return false
 	end
-	for _, block in ipairs(fence.blocks(vim.api.nvim_buf_get_lines(buf, 0, -1, false))) do
-		if block.last > block.first + 1 and match.range[1] >= block.first and match.range[3] <= block.last then
+	for _, block in ipairs(cached_blocks(self, buf)) do
+		if block.last > block.first + 1 and row_start >= block.first and row_end <= block.last then
 			return true
 		end
 	end
 	return false
 end
 
-local function schedule_render_all(self)
+local function owns_match(self, buf, match)
+	if match.lang ~= "mermaid" or match.type ~= "chart" or not match.range then
+		return false
+	end
+	return owns_range(self, buf, match.range[1], match.range[3])
+end
+
+-- Intercept Snacks.image.doc._img before it writes duplicate *-content.chart.mmd files to disk.
+local function owns_ctx(self, ctx)
+	if type(ctx) ~= "table" or ctx.lang ~= "mermaid" then
+		return false
+	end
+	local meta = ctx.meta or {}
+	local kind = meta["image.type"]
+	if not kind and meta["image.ext"] then
+		kind = tostring(meta["image.ext"]):match("^(%w+)%.")
+	end
+	if kind ~= "chart" then
+		return false
+	end
+	local pos = ctx.pos or ctx.src or ctx.content
+	if not pos or not pos.node then
+		return false
+	end
+	local ok, range6 = pcall(vim.treesitter.get_range, pos.node, ctx.buf, pos.meta)
+	if not ok or type(range6) ~= "table" then
+		return false
+	end
+	local row_start = range6[1] + 1
+	local row_end = range6[4] + 1
+	if range6[4] > 0 and range6[5] == 0 then
+		row_end = row_end - 1
+	end
+	return owns_range(self, ctx.buf, row_start, row_end)
+end
+
+local function schedule_render_all(self, delay)
 	self.state.generation = self.state.generation + 1
 	local current = self.state.generation
 	vim.defer_fn(function()
@@ -68,7 +155,20 @@ local function schedule_render_all(self)
 		for _, buf in ipairs(vim.api.nvim_list_bufs()) do
 			self:render(buf)
 		end
-	end, 150)
+	end, delay or 150)
+end
+
+local function schedule_viewport_render(self, buf)
+	self.state.scroll_generation = self.state.scroll_generation + 1
+	local current = self.state.scroll_generation
+	vim.defer_fn(function()
+		if not self.state.enabled or current ~= self.state.scroll_generation then
+			return
+		end
+		if vim.api.nvim_buf_is_valid(buf) then
+			self:render(buf)
+		end
+	end, 50)
 end
 
 local InlinePreview = Component.define({
@@ -78,12 +178,15 @@ local InlinePreview = Component.define({
 			enabled = false,
 			attached = false,
 			generation = 0,
+			scroll_generation = 0,
 			plugin = nil,
 			options = nil,
 			plugin_dir = nil,
 			image = nil,
 			original_find = nil,
 			wrapped_find = nil,
+			original_img = nil,
+			wrapped_img = nil,
 			rendering = {},
 			render_errors = {},
 			view = deps.view or InlineView.new(),
@@ -112,88 +215,137 @@ local InlinePreview = Component.define({
 		local previous = self:get_state(buf)
 		local blocks = previous and previous.tick == tick and previous.blocks or fence.blocks(lines)
 		local visible_source = compute_editing(self, buf, blocks)
+		local ranges = viewport_ranges(buf)
 		local ok, snapshot = pcall(read_settings, self)
 		if not ok then
 			vim.notify("MmdToImg: " .. tostring(snapshot), vim.log.levels.ERROR)
 			return
 		end
 		local width, height = s.view:bounds(buf)
-		local signature =
-			vim.inspect({ tick, wins, width, height, visible_source, vim.o.background, self:key("", snapshot) })
-		-- Keep extmarks and virtual rows stable while scrolling or revisiting a buffer.
+		local theme = vim.o.background
+		local theme_sig = self:key("", snapshot)
+		local signature = vim.inspect({ tick, wins, ranges, width, height, visible_source, theme, theme_sig })
+		-- Keep extmarks and virtual rows stable when viewport, edits, and theme are unchanged.
 		if previous and previous.signature == signature then
 			return
 		end
-		self:unmount(buf)
-		local buf_state = self:mount(buf)
+
+		local buf_state = previous or self:mount(buf)
 		buf_state.blocks = blocks
 		buf_state.editing = visible_source
 		buf_state.tick = tick
 		buf_state.signature = signature
+		buf_state.theme = theme
+
+		-- Collect only blocks within the active viewport window and not hidden for editing.
+		local targets = {}
+		local keep_ids = {}
 		for index, block in ipairs(blocks) do
-			if block.last > block.first + 1 then
-				local key = self:key(block.content, snapshot)
-				local dir = vim.fn.stdpath("cache") .. "/mmdtoimg/inline"
-				vim.fn.mkdir(dir, "p")
-				local base = dir .. "/" .. key
-				local theme = vim.o.background
-				local function display(err)
-					if err then
-						local formatted = type(err) == "table" and err or fence.format_error(err)
-						s.render_errors[key] = formatted
-						if
-							self:get_state(buf) ~= buf_state
-							or not vim.api.nvim_buf_is_valid(buf)
-							or buf_state.editing[index]
-						then
-							return
-						end
-						if tick ~= vim.api.nvim_buf_get_changedtick(buf) or theme ~= vim.o.background then
-							return
-						end
-						s.view:render(buf, { kind = "error", block = block, error_lines = formatted })
-						return
-					end
-					s.render_errors[key] = nil
+			if block.last > block.first + 1 and not visible_source[index] then
+				local in_window, in_core = block_in_ranges(block, ranges)
+				if in_window then
+					local block_id = block.first .. ":" .. block.last
+					keep_ids[block_id] = true
+					targets[#targets + 1] = {
+						index = index,
+						id = block_id,
+						block = block,
+						in_core = in_core,
+					}
+				end
+			end
+		end
+
+		-- Unmount only blocks that moved out of the viewport or entered edit mode; keep unchanged siblings live.
+		s.view:sync_blocks(buf, keep_ids)
+		if not s.view:has_images(buf) then
+			s.scroll_guard:unmount(buf)
+		end
+
+		-- Process visible core-viewport blocks before margin blocks.
+		table.sort(targets, function(a, b)
+			if a.in_core ~= b.in_core then
+				return a.in_core
+			end
+			return a.index < b.index
+		end)
+
+		local dir = vim.fn.stdpath("cache") .. "/mmdtoimg/inline"
+		for _, target in ipairs(targets) do
+			local block = target.block
+			local key = self:key(block.content, snapshot)
+			vim.fn.mkdir(dir, "p")
+			local base = dir .. "/" .. key
+			local png_path = base .. "." .. theme .. ".png"
+			local render_key = base .. "::" .. theme
+
+			local function display(err)
+				local current_state = self:get_state(buf)
+				if not current_state or not vim.api.nvim_buf_is_valid(buf) then
+					return
+				end
+				if err then
+					local formatted = type(err) == "table" and err or fence.format_error(err)
+					s.render_errors[key] = formatted
 					if
-						self:get_state(buf) ~= buf_state
-						or not vim.api.nvim_buf_is_valid(buf)
-						or buf_state.editing[index]
+						tick ~= vim.api.nvim_buf_get_changedtick(buf)
+						or theme ~= vim.o.background
+						or current_state.editing[target.index]
 					then
 						return
 					end
-					if tick ~= vim.api.nvim_buf_get_changedtick(buf) or theme ~= vim.o.background then
+					if not block_in_ranges(block, viewport_ranges(buf)) then
 						return
 					end
-					s.scroll_guard:mount(buf)
 					s.view:render(buf, {
-						kind = "image",
+						kind = "error",
+						id = target.id,
 						block = block,
-						lines = lines,
-						png_path = base .. "." .. theme .. ".png",
-						backend = s.image,
+						error_lines = formatted,
 					})
+					return
 				end
-				if png.valid_png(base .. ".light.png") and png.valid_png(base .. ".dark.png") then
-					display()
-				elseif s.render_errors[key] then
-					display(s.render_errors[key])
+				s.render_errors[key] = nil
+				if
+					tick ~= vim.api.nvim_buf_get_changedtick(buf)
+					or theme ~= vim.o.background
+					or current_state.editing[target.index]
+				then
+					return
+				end
+				if not block_in_ranges(block, viewport_ranges(buf)) then
+					return
+				end
+				s.scroll_guard:mount(buf)
+				s.view:render(buf, {
+					kind = "image",
+					id = target.id,
+					block = block,
+					lines = lines,
+					png_path = png_path,
+					backend = s.image,
+				})
+			end
+
+			if png.valid_png(png_path) then
+				display()
+			elseif s.render_errors[key] then
+				display(s.render_errors[key])
+			else
+				if vim.fn.filereadable(base .. ".mmd") == 0 then
+					vim.fn.writefile(vim.split(block.content, "\n"), base .. ".mmd")
+				end
+				if s.rendering[render_key] then
+					s.rendering[render_key][#s.rendering[render_key] + 1] = display
 				else
-					if vim.fn.filereadable(base .. ".mmd") == 0 then
-						vim.fn.writefile(vim.split(block.content, "\n"), base .. ".mmd")
-					end
-					if s.rendering[base] then
-						s.rendering[base][#s.rendering[base] + 1] = display
-					else
-						s.rendering[base] = { display }
-						s.plugin.render(base .. ".mmd", function(err)
-							local callbacks = s.rendering[base] or {}
-							s.rendering[base] = nil
-							for _, callback in ipairs(callbacks) do
-								callback(err)
-							end
-						end, snapshot)
-					end
+					s.rendering[render_key] = { display }
+					s.plugin.render(base .. ".mmd", function(err)
+						local callbacks = s.rendering[render_key] or {}
+						s.rendering[render_key] = nil
+						for _, callback in ipairs(callbacks) do
+							callback(err)
+						end
+					end, snapshot, { variant = theme, priority = target.in_core })
 				end
 			end
 		end
@@ -211,6 +363,17 @@ local InlinePreview = Component.define({
 			return self.state.view:bounds(buf)
 		end,
 
+		refresh = function(self)
+			if not self.state.enabled then
+				return
+			end
+			for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+				if vim.api.nvim_buf_is_loaded(buf) and vim.bo[buf].filetype == "markdown" then
+					self:render(buf)
+				end
+			end
+		end,
+
 		visibility = function(self, buf)
 			local buf_state = self:get_state(buf)
 			if
@@ -218,7 +381,7 @@ local InlinePreview = Component.define({
 				and buf_state.blocks
 				and not vim.deep_equal(compute_editing(self, buf, buf_state.blocks), buf_state.editing)
 			then
-				-- Remove placements entirely when editing, including any concealed lines.
+				-- Diff placements per block so only the edited block hides while siblings stay mounted.
 				self:render(buf)
 			end
 		end,
@@ -228,11 +391,17 @@ local InlinePreview = Component.define({
 			s.enabled = false
 			s.attached = false
 			s.generation = s.generation + 1
+			s.scroll_generation = s.scroll_generation + 1
 			s.render_errors = {}
 			pcall(vim.api.nvim_del_augroup_by_name, "MmdToImgInline")
 			self:unmount_all()
-			if s.image and s.image.doc.find == s.wrapped_find then
-				s.image.doc.find = s.original_find
+			if s.image and s.image.doc then
+				if s.image.doc.find == s.wrapped_find then
+					s.image.doc.find = s.original_find
+				end
+				if s.wrapped_img and s.image.doc._img == s.wrapped_img then
+					s.image.doc._img = s.original_img
+				end
 			end
 		end,
 
@@ -247,6 +416,18 @@ local InlinePreview = Component.define({
 				return
 			end
 			s.enabled = true
+			-- Bypass Snacks.image.doc._img before it writes duplicate *-content.chart.mmd files to disk.
+			if type(s.image.doc._img) == "function" and s.image.doc._img ~= s.wrapped_img then
+				s.original_img = s.image.doc._img
+				local previous_img = s.original_img
+				s.wrapped_img = function(ctx)
+					if owns_ctx(self, ctx) then
+						return nil
+					end
+					return previous_img(ctx)
+				end
+				s.image.doc._img = s.wrapped_img
+			end
 			-- Keep Snacks previews for blocks and document types this component cannot handle.
 			if s.image.doc.find ~= s.wrapped_find then
 				s.original_find = s.image.doc.find
@@ -273,12 +454,22 @@ local InlinePreview = Component.define({
 				"TextChanged",
 				"TextChangedI",
 				"BufWritePost",
+				"FileChangedShellPost",
+				"FocusGained",
 				"WinResized",
 				"ColorScheme",
 			}, {
 				group = group,
 				callback = function()
 					schedule_render_all(self)
+				end,
+			})
+			vim.api.nvim_create_autocmd("WinScrolled", {
+				group = group,
+				callback = function(ev)
+					if vim.api.nvim_buf_is_valid(ev.buf) and vim.bo[ev.buf].filetype == "markdown" then
+						schedule_viewport_render(self, ev.buf)
+					end
 				end,
 			})
 			vim.api.nvim_create_autocmd("OptionSet", {

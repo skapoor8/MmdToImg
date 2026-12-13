@@ -4,6 +4,22 @@ local uv = vim.uv
 
 local M = {}
 
+-- Atomically stage, validate, and publish a single PNG output without leaving partial files.
+function M.publish_png(source, destination)
+	local valid, reason = png.valid_png(source)
+	assert(valid, reason)
+	local token = vim.fn.sha256(vim.fn.tempname()):sub(1, 16)
+	local staged = destination .. ".mmdtoimg-" .. token
+	local ok, err = pcall(function()
+		assert(uv.fs_copyfile(source, staged))
+		assert(uv.fs_rename(staged, destination))
+	end)
+	if not ok then
+		uv.fs_unlink(staged)
+		error(tostring(err))
+	end
+end
+
 -- Stage and back up the complete output set before replacing any destination.
 function M.publish(temp, base)
 	for _, name in ipairs({ "light.png", "dark.png" }) do

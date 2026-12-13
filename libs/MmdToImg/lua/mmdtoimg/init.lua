@@ -38,11 +38,14 @@ local render_service = RenderService.new({
 	get_settings = function()
 		return M.settings()
 	end,
+	get_max_concurrency = function()
+		return options.max_concurrency
+	end,
 	on_error = function(err)
 		vim.notify("MmdToImg: " .. err, vim.log.levels.ERROR)
 	end,
 	on_rendered = function()
-		M.refresh()
+		snacks_service:refresh()
 	end,
 })
 
@@ -84,14 +87,15 @@ end
 
 function M.refresh()
 	snacks_service:refresh()
+	inline_preview:refresh()
 end
 
 function M.attach_snacks()
 	snacks_service:attach()
 end
 
-function M.render(path, callback, settings)
-	render_service:render(path, callback, settings)
+function M.render(path, callback, settings, opts)
+	render_service:render(path, callback, settings, opts)
 end
 
 function M.render_all(dir, callback)

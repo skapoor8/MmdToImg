@@ -392,13 +392,13 @@ bdd.describe("Given InlinePreview UI component orchestration", function()
 			backend, backend_state = helpers.fake_snacks_backend()
 			package.loaded.snacks = { did_setup = true, config = { image = {} }, image = backend }
 			renders = 0
-			plugin.render = function(path, cb, settings)
+			plugin.render = function(path, cb, settings, render_opts)
 				renders = renders + 1
 				assert(settings.themes, "Cache key and rendering must share a settings snapshot")
 				local base = path:gsub("%.mmd$", "")
 				created_bases[base] = true
-				helpers.write_bytes(base .. ".light.png", helpers.TINY_PNG)
-				helpers.write_bytes(base .. ".dark.png", helpers.TINY_PNG)
+				local variant = render_opts and render_opts.variant or vim.o.background
+				helpers.write_bytes(base .. "." .. variant .. ".png", helpers.TINY_PNG)
 				cb()
 			end
 			plugin.setup({ auto_render = false, snacks = true, inline_mermaid = true, theme = "nvim" })
@@ -519,6 +519,42 @@ bdd.describe("Given InlinePreview UI component orchestration", function()
 			)
 		end)
 
+		bdd.it("when FileChangedShellPost, FocusGained, or plugin.refresh fires, then previews update", function()
+			-- Act & Assert: FileChangedShellPost after external edit
+			source[3] = source[3] .. " --> External1"
+			vim.api.nvim_buf_set_lines(buf, 0, -1, false, source)
+			local count = renders
+			vim.api.nvim_exec_autocmds("FileChangedShellPost", { buffer = buf })
+			assert(
+				vim.wait(2000, function()
+					return renders > count and backend_state.active == 1
+				end),
+				"FileChangedShellPost must trigger inline preview refresh"
+			)
+
+			-- Act & Assert: FocusGained after external edit
+			source[3] = source[3] .. " --> External2"
+			vim.api.nvim_buf_set_lines(buf, 0, -1, false, source)
+			count = renders
+			vim.api.nvim_exec_autocmds("FocusGained", { buffer = buf })
+			assert(
+				vim.wait(2000, function()
+					return renders > count and backend_state.active == 1
+				end),
+				"FocusGained must trigger inline preview refresh"
+			)
+
+			-- Act & Assert: plugin.refresh()
+			source[3] = source[3] .. " --> ManualRefresh"
+			vim.api.nvim_buf_set_lines(buf, 0, -1, false, source)
+			count = renders
+			plugin.refresh()
+			assert(
+				renders > count and backend_state.active == 1,
+				"plugin.refresh() must immediately re-render inline Markdown previews"
+			)
+		end)
+
 		bdd.it(
 			"when opted out or stopped, then placements clear, conceal restores, and pending timers cancel",
 			function()
@@ -543,5 +579,191 @@ bdd.describe("Given InlinePreview UI component orchestration", function()
 				assert(updates == 0, "Stopping must invalidate pending updates")
 			end
 		)
+	end)
+
+	bdd.it("when document spans multiple viewports, then only windowed blocks mount and scroll updates them", function()
+		-- Arrange
+		local backend, backend_state = helpers.fake_snacks_backend()
+		local render_calls = {}
+		local fake_opts = { command = "mmdc", scale = 2, snacks = true, inline_mermaid = true, theme = "default" }
+		local fake_plugin = {
+			render = function(path, cb, settings, render_opts)
+				local base = path:gsub("%.mmd$", "")
+				created_bases[base] = true
+				render_calls[#render_calls + 1] = {
+					path = path,
+					variant = render_opts and render_opts.variant,
+					priority = render_opts and render_opts.priority,
+					max_png_rgba = settings.max_png_rgba,
+					max_png_dimension = settings.max_png_dimension,
+				}
+				local variant = render_opts and render_opts.variant or vim.o.background
+				helpers.write_bytes(base .. "." .. variant .. ".png", helpers.TINY_PNG)
+				cb()
+			end,
+		}
+		vim.cmd.enew()
+		buf = vim.api.nvim_get_current_buf()
+		vim.bo[buf].filetype = "markdown"
+		local unique = vim.fn.tempname()
+		local doc_lines = {
+			"# Long Doc",
+			"```mermaid",
+			"A[" .. unique .. "-top] --> B",
+			"```",
+		}
+		for i = 1, 180 do
+			doc_lines[#doc_lines + 1] = "filler line " .. i
+		end
+		local bottom_start = #doc_lines + 1
+		doc_lines[#doc_lines + 1] = "```mermaid"
+		doc_lines[#doc_lines + 1] = "C[" .. unique .. "-bottom] --> D"
+		doc_lines[#doc_lines + 1] = "```"
+		vim.api.nvim_buf_set_lines(buf, 0, -1, false, doc_lines)
+		vim.api.nvim_win_set_cursor(0, { 1, 0 })
+		preview:configure(fake_plugin, fake_opts, root, backend)
+
+		-- Act: render at top of document
+		preview:render(buf)
+
+		-- Assert: only top block mounts, active-only variant, tighter inline limits
+		assert(backend_state.active == 1, "Only viewport-windowed top block should be mounted")
+		assert(#render_calls == 1, "Off-screen bottom block should not be rendered yet")
+		assert(render_calls[1].variant == vim.o.background)
+		assert(render_calls[1].priority == true)
+		assert(render_calls[1].max_png_rgba == 4 * 1024 * 1024)
+		assert(render_calls[1].max_png_dimension == 1600)
+
+		-- Act: scroll to bottom of document
+		vim.api.nvim_win_set_cursor(0, { bottom_start + 1, 0 })
+		vim.cmd("normal! zt")
+		preview:render(buf)
+
+		-- Assert: top block unmounted and bottom block mounted
+		assert(backend_state.active == 1, "Only bottom block should remain mounted after scrolling away from top")
+		assert(backend_state.closed == 1, "Off-screen top block must be closed")
+		assert(#render_calls == 2)
+		assert(render_calls[2].priority == true)
+		assert(backend_state.active_by_row[bottom_start + 1] == 1)
+	end)
+
+	bdd.it("when editing one visible block, then sibling placements stay mounted without churn", function()
+		-- Arrange
+		local backend, backend_state = helpers.fake_snacks_backend()
+		local mode = "n"
+		vim.api.nvim_get_mode = function()
+			return { mode = mode }
+		end
+		local fake_opts = { command = "mmdc", scale = 2, snacks = true, inline_mermaid = true, theme = "default" }
+		local fake_plugin = {
+			render = function(path, cb, _, render_opts)
+				local base = path:gsub("%.mmd$", "")
+				created_bases[base] = true
+				helpers.write_bytes(
+					base .. "." .. (render_opts and render_opts.variant or vim.o.background) .. ".png",
+					helpers.TINY_PNG
+				)
+				cb()
+			end,
+		}
+		vim.cmd.enew()
+		buf = vim.api.nvim_get_current_buf()
+		vim.bo[buf].filetype = "markdown"
+		local unique = vim.fn.tempname()
+		vim.api.nvim_buf_set_lines(buf, 0, -1, false, {
+			"```mermaid",
+			"A[" .. unique .. "] --> B",
+			"```",
+			"",
+			"```mermaid",
+			"C[" .. unique .. "] --> D",
+			"```",
+		})
+		vim.api.nvim_win_set_cursor(0, { 2, 0 })
+		preview:configure(fake_plugin, fake_opts, root, backend)
+		preview:render(buf)
+		assert(backend_state.active == 2 and backend_state.sent_count == 2 and backend_state.closed == 0)
+
+		-- Act: enter Insert mode inside block 1, then return to Normal mode
+		mode = "i"
+		preview:visibility(buf)
+		assert(backend_state.active == 1 and backend_state.closed == 1, "Only edited block 1 must close")
+		assert(backend_state.active_by_row[2] == 0 and backend_state.active_by_row[6] == 1)
+
+		mode = "n"
+		preview:visibility(buf)
+
+		-- Assert: block 1 re-transmitted once; untouched block 2 never closed or re-transmitted
+		assert(backend_state.active == 2 and backend_state.closed == 1)
+		assert(backend_state.sent_count == 3, "Only edited block 1 should re-transmit (2 initial + 1 restore)")
+	end)
+
+	bdd.it("when Snacks doc._img runs, then owned Mermaid blocks bypass disk writes and stop restores _img", function()
+		-- Arrange
+		local backend = helpers.fake_snacks_backend()
+		local original_img_calls = 0
+		local original_img = function(ctx)
+			original_img_calls = original_img_calls + 1
+			return { src = "written-by-snacks", lang = ctx.lang }
+		end
+		backend.doc._img = original_img
+		local fake_opts = { command = "mmdc", scale = 2, snacks = true, inline_mermaid = true, theme = "default" }
+		local fake_plugin = { render = function() end }
+		vim.cmd.enew()
+		buf = vim.api.nvim_get_current_buf()
+		vim.bo[buf].filetype = "markdown"
+		vim.api.nvim_buf_set_lines(buf, 0, -1, false, {
+			"# Title",
+			"```mermaid",
+			"flowchart LR",
+			"A --> B",
+			"```",
+			"> ```mermaid",
+			"> C --> D",
+			"> ```",
+		})
+		preview:configure(fake_plugin, fake_opts, root, backend)
+
+		local function make_node(r1, c1, r2, c2)
+			return {
+				range = function()
+					return r1, c1, 0, r2, c2, 0
+				end,
+			}
+		end
+
+		-- Act & Assert: owned top-level Markdown Mermaid block returns nil without calling original _img
+		local bypassed = backend.doc._img({
+			buf = buf,
+			lang = "mermaid",
+			meta = { ["image.ext"] = "chart.mmd" },
+			pos = { node = make_node(1, 0, 5, 0), meta = {} },
+		})
+		assert(bypassed == nil, "Owned top-level Mermaid block must bypass Snacks.image.doc._img")
+		assert(original_img_calls == 0, "Bypassed block must not invoke Snacks.image.doc._img")
+
+		-- Act & Assert: blockquoted Mermaid block (unowned) passes through to original _img
+		local unowned = backend.doc._img({
+			buf = buf,
+			lang = "mermaid",
+			meta = { ["image.ext"] = "chart.mmd" },
+			pos = { node = make_node(5, 2, 8, 0), meta = {} },
+		})
+		assert(unowned and unowned.src == "written-by-snacks")
+		assert(original_img_calls == 1, "Unowned nested Mermaid block must pass through")
+
+		-- Act & Assert: non-mermaid image passes through
+		local normal_img = backend.doc._img({
+			buf = buf,
+			lang = "markdown",
+			meta = { ["image.type"] = "image" },
+			pos = { node = make_node(0, 0, 0, 7), meta = {} },
+		})
+		assert(normal_img and normal_img.src == "written-by-snacks")
+		assert(original_img_calls == 2)
+
+		-- Act & Assert: stop restores original _img
+		preview:stop()
+		assert(backend.doc._img == original_img, "stop() must restore original Snacks.image.doc._img")
 	end)
 end)

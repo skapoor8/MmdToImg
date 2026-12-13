@@ -89,20 +89,37 @@ bdd.describe("Given InlineView UI component on a Markdown buffer", function()
 		function()
 			-- Arrange
 			local backend, backend_state = helpers.fake_snacks_backend()
-			local block = { first = 3, last = 6, content = "flowchart LR\nA --> B" }
+			local multi_lines = {
+				"# Title",
+				"",
+				"```mermaid",
+				"flowchart LR",
+				"A --> B",
+				"```",
+				"",
+				"```mermaid",
+				"broken",
+				"```",
+			}
+			vim.api.nvim_buf_set_lines(buf, 0, -1, false, multi_lines)
+			local block1 = { first = 3, last = 6, content = "flowchart LR\nA --> B" }
+			local block2 = { first = 8, last = 10, content = "broken" }
 			view:render(buf, {
 				kind = "image",
-				block = block,
-				lines = lines,
+				id = "3:6",
+				block = block1,
+				lines = multi_lines,
 				png_path = "/tmp/diagram.dark.png",
 				backend = backend,
 			})
 			view:render(buf, {
 				kind = "error",
-				block = block,
+				id = "8:10",
+				block = block2,
 				error_lines = { "MmdToImg: Mermaid render failed", "Sample" },
 			})
 			assert(backend_state.sent_count == 1)
+			assert(backend_state.active == 1)
 
 			-- Act
 			view:unmount(buf)
@@ -120,6 +137,74 @@ bdd.describe("Given InlineView UI component on a Markdown buffer", function()
 			)
 			assert(helpers.fence_mark_count(buf) == 0)
 			assert(#helpers.read_error_lines(buf) == 0)
+		end
+	)
+
+	bdd.it(
+		"when syncing blocks, then unchanged siblings reuse placements while removed blocks close and reset img.sent",
+		function()
+			-- Arrange
+			local backend, backend_state = helpers.fake_snacks_backend()
+			local multi_lines = {
+				"```mermaid",
+				"A --> B",
+				"```",
+				"",
+				"```mermaid",
+				"C --> D",
+				"```",
+			}
+			vim.api.nvim_buf_set_lines(buf, 0, -1, false, multi_lines)
+			local block1 = { first = 1, last = 3, content = "A --> B" }
+			local block2 = { first = 5, last = 7, content = "C --> D" }
+			local p1 = view:render(buf, {
+				kind = "image",
+				id = "1:3",
+				block = block1,
+				lines = multi_lines,
+				png_path = "/tmp/diagram-1.dark.png",
+				backend = backend,
+			})
+			local p2 = view:render(buf, {
+				kind = "image",
+				id = "5:7",
+				block = block2,
+				lines = multi_lines,
+				png_path = "/tmp/diagram-2.dark.png",
+				backend = backend,
+			})
+			assert(backend_state.active == 2 and backend_state.sent_count == 2)
+
+			-- Act: remove block 1 while keeping block 2, then re-render block 2 unchanged
+			view:sync_blocks(buf, { ["5:7"] = true })
+			local p2_again = view:render(buf, {
+				kind = "image",
+				id = "5:7",
+				block = block2,
+				lines = multi_lines,
+				png_path = "/tmp/diagram-2.dark.png",
+				backend = backend,
+			})
+
+			-- Assert
+			assert(p2_again == p2, "Unchanged sibling block must reuse its existing placement")
+			assert(p1 ~= p2)
+			assert(backend_state.active == 1 and backend_state.closed == 1)
+			assert(backend_state.sent_count == 2, "Sibling block must not re-transmit")
+			assert(backend_state.images["/tmp/diagram-1.dark.png"].sent == false)
+			assert(backend_state.images["/tmp/diagram-2.dark.png"].sent == true)
+			assert(vim.wo.conceallevel == 2, "Conceal must stay active while another image block remains")
+			assert(helpers.fence_mark_count(buf) == 2, "Only remaining block fence marks must persist")
+
+			-- Act: remove final block
+			view:sync_blocks(buf, {})
+
+			-- Assert
+			assert(backend_state.active == 0 and not view:has_images(buf))
+			assert(
+				vim.wo.conceallevel == 0 and vim.wo.concealcursor == "",
+				"Conceal must restore when last image leaves"
+			)
 		end
 	)
 end)
