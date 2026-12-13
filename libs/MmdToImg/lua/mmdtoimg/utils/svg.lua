@@ -1,9 +1,10 @@
+-- Pure SVG ID scoping and adaptive light/dark SVG combiner.
 local M = {}
 
 -- Mermaid uses IDs outside the root SVG too (actors, markers, accessibility).
 local function layer(svg, theme)
 	local ids = {}
-	for quote, id in svg:gmatch("%sid=([\"'])(.-)%1") do
+	for _, id in svg:gmatch("%sid=([\"'])(.-)%1") do
 		ids[id] = id == "my-svg" and "diagram-" .. theme or "diagram-" .. theme .. "-" .. id
 	end
 	svg = svg:gsub("(%sid=)([\"'])(.-)%2", function(prefix, quote, id)
@@ -50,4 +51,5 @@ function M.combine(light, dark)
 		"light"
 	) .. "\n" .. layer(dark, "dark") .. "\n</svg>\n"
 end
+
 return M

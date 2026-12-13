@@ -1,3 +1,4 @@
+-- Stateless theme snapshot resolution, Neovim highlight extraction, and cache key derivation.
 local M = {}
 
 local function read(path)
@@ -96,4 +97,5 @@ function M.key(content, settings)
 		version = "inline-v4",
 	}))
 end
+
 return M

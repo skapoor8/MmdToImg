@@ -12,13 +12,22 @@ import { fileURLToPath } from 'node:url'
 import { beforeAll, describe, expect, it } from 'vitest'
 import {
   captureBufferSnapshot,
+  captureViewportScreenshot,
+  captureViewportTelemetry,
+  configureNvimTheme,
   getActivePlacements,
+  getDocImgCalls,
   getErrorLines,
   getFenceMarkCount,
   getNotices,
   getProtocolEvents,
+  getRenderJobs,
+  getSnacksCacheChartFiles,
   saveRenderedArtifacts,
+  scrollUpToTop,
+  setVisibilityPolicy,
   useSharedEditor,
+  type ViewportTelemetry,
 } from '../common/harness.js'
 import { inspectPng, waitFor } from '../common/test-utils.js'
 
@@ -96,7 +105,7 @@ describe('Given a Markdown buffer with an inline Mermaid fence', () => {
       )
     })
 
-    it('should render valid light and dark PNGs and adaptive SVGs', async () => {
+    it('should render valid active-theme PNGs within inline RGBA limits without eager opposite-theme or SVG outputs', async () => {
       // Arrange
       const editor = getEditor()
 
@@ -108,13 +117,11 @@ describe('Given a Markdown buffer with an inline Mermaid fence', () => {
       for (const p of placements) {
         const base = p.src.replace(/\.(light|dark)\.png$/, '')
         const dark = inspectPng(`${base}.dark.png`)
-        const light = inspectPng(`${base}.light.png`)
-        const svg = readFileSync(`${base}.svg`, 'utf8')
         expect(dark.valid && dark.width > 0 && dark.height > 0).toBe(true)
-        expect(light.valid && light.width > 0 && light.height > 0).toBe(true)
-        expect(Math.max(dark.width, dark.height)).toBeLessThanOrEqual(2400)
-        expect(dark.width * dark.height * 4).toBeLessThanOrEqual(12 * 1024 * 1024)
-        expect(svg).toContain('prefers-color-scheme: dark')
+        expect(Math.max(dark.width, dark.height)).toBeLessThanOrEqual(1600)
+        expect(dark.width * dark.height * 4).toBeLessThanOrEqual(4 * 1024 * 1024)
+        expect(existsSync(`${base}.light.png`)).toBe(false)
+        expect(existsSync(`${base}.svg`)).toBe(false)
       }
     })
 
@@ -136,9 +143,14 @@ describe('Given a Markdown buffer with an inline Mermaid fence', () => {
       expect(snapshot).not.toContain('```mermaid')
     })
 
-    it('should re-transmit image data after insert-mode hide and restore', async () => {
+    it('should re-transmit only the edited block after insert-mode hide and restore while keeping siblings mounted', async () => {
       // Arrange
       const editor = getEditor()
+      const outDir = join(outputsRoot, 'inline-plan-current')
+      rmSync(outDir, { recursive: true, force: true })
+      mkdirSync(outDir, { recursive: true })
+      const beforeTelemetry = await captureViewportTelemetry(editor, '01-before-insert')
+      const beforeShot = await captureViewportScreenshot(editor, outDir, '01-before-insert', beforeTelemetry)
       await editor.lua('vim.api.nvim_win_set_cursor(0, { 4, 0 })')
 
       // Act
@@ -148,19 +160,23 @@ describe('Given a Markdown buffer with an inline Mermaid fence', () => {
         () => getActivePlacements(editor),
         (items) => items.length === 1,
       )
+      const duringTelemetry = await captureViewportTelemetry(editor, '02-during-insert-block-1')
+      const duringShot = await captureViewportScreenshot(editor, outDir, '02-during-insert-block1', duringTelemetry)
+
       await editor.keys('<Esc>')
       const restored = await waitFor(
         'both placements restored after leaving Insert mode',
         () => getActivePlacements(editor),
         (items) => items.length === 2,
       )
+      const afterTelemetry = await captureViewportTelemetry(editor, '03-after-escape-restored')
+      const afterShot = await captureViewportScreenshot(editor, outDir, '03-after-escape-restored', afterTelemetry)
       const events = await getProtocolEvents(editor)
       const snapshot = await captureBufferSnapshot(editor, restored)
 
-      // Assert
-      for (const p of restored) {
-        expect(p.sendCount).toBeGreaterThanOrEqual(2)
-      }
+      // Assert: edited block 1 re-transmits after close; untouched sibling block 2 stays mounted without churn
+      expect(restored[0].sendCount).toBeGreaterThanOrEqual(2)
+      expect(restored[1].sendCount).toBe(1)
       const { dir, diagrams } = saveRenderedArtifacts(
         outputsRoot,
         'inline-plan-current',
@@ -169,10 +185,21 @@ describe('Given a Markdown buffer with an inline Mermaid fence', () => {
         events,
         {
           errorLines: [],
-          retransmittedAfterClose: restored.every((p) => p.sendCount >= 2),
+          editedBlockRetransmitted: restored[0].sendCount >= 2,
+          siblingPreservedWithoutChurn: restored[1].sendCount === 1,
+          transitions: [beforeTelemetry, duringTelemetry, afterTelemetry],
         },
+        { clean: false },
       )
       writeFileSync(join(dir, 'rendered-buffer.snapshot.txt'), snapshot, 'utf8')
+      writeFileSync(
+        join(dir, 'viewport-transitions.jsonl'),
+        `${[beforeTelemetry, duringTelemetry, afterTelemetry].map((t) => JSON.stringify(t)).join('\n')}\n`,
+        'utf8',
+      )
+      expect(existsSync(beforeShot.svgPath)).toBe(true)
+      expect(existsSync(duringShot.svgPath)).toBe(true)
+      expect(existsSync(afterShot.svgPath)).toBe(true)
       expect(diagrams).toHaveLength(2)
     })
   })
@@ -191,7 +218,7 @@ describe('Given a Markdown buffer with an inline Mermaid fence', () => {
       )
     })
 
-    it('should render valid light and dark PNGs and adaptive SVGs', async () => {
+    it('should render valid active-theme PNGs within inline RGBA limits', async () => {
       // Arrange
       const editor = getEditor()
 
@@ -212,10 +239,9 @@ describe('Given a Markdown buffer with an inline Mermaid fence', () => {
       // Assert
       expect(diagrams).toHaveLength(2)
       for (const d of diagrams) {
-        expect(d.dark.valid && d.dark.width > 0 && d.dark.height > 0).toBe(true)
-        expect(d.light.valid && d.light.width > 0 && d.light.height > 0).toBe(true)
-        expect(Math.max(d.dark.width, d.dark.height)).toBeLessThanOrEqual(2400)
-        expect(d.dark.width * d.dark.height * 4).toBeLessThanOrEqual(12 * 1024 * 1024)
+        expect(d.dark?.valid && d.dark.width > 0 && d.dark.height > 0).toBe(true)
+        expect(Math.max(d.dark!.width, d.dark!.height)).toBeLessThanOrEqual(1600)
+        expect(d.dark!.width * d.dark!.height * 4).toBeLessThanOrEqual(4 * 1024 * 1024)
       }
     })
 
@@ -344,7 +370,388 @@ describe('Given a Markdown buffer with an inline Mermaid fence', () => {
       writeFileSync(join(dir, 'error-extmarks.txt'), `${initialErrorLines.join('\n')}\n`, 'utf8')
       writeFileSync(join(dir, 'before-fix.snapshot.txt'), beforeFixSnapshot, 'utf8')
       writeFileSync(join(dir, 'after-fix.snapshot.txt'), afterFixSnapshot, 'utf8')
-      expect(diagrams[0].dark.valid).toBe(true)
+      expect(diagrams[0].dark?.valid).toBe(true)
+    })
+  })
+
+  describe('When theme is set to nvim and ColorScheme or background changes', () => {
+    const getEditor = useSharedEditor()
+    const fixture = join(testdataDir, 'scroll-long.md')
+
+    beforeAll(async () => {
+      const editor = getEditor()
+      await configureNvimTheme(editor, '#d0d0d0', '#102030', 'dark')
+      await editor.command(`edit ${fixture}`)
+      await waitFor(
+        'nvim-themed inline diagrams rendered',
+        () => getActivePlacements(editor),
+        (items) => items.length === 2,
+      )
+    })
+
+    it('should apply the active editor highlight palette and render the new PNG variant on background change', async () => {
+      // Arrange
+      const editor = getEditor()
+      const darkPlacements = await getActivePlacements(editor)
+      const palette = await editor.lua<{ bg?: string; fg?: string }>(`
+        local dark = require("mmdtoimg").settings().themes.dark or {}
+        local vars = (dark.config and dark.config.themeVariables) or {}
+        return { bg = vars.background or dark.background, fg = vars.primaryTextColor }
+      `)
+
+      // Act
+      await editor.lua(`
+        vim.o.background = "light"
+        vim.api.nvim_exec_autocmds("OptionSet", { pattern = "background" })
+      `)
+      const lightPlacements = await waitFor(
+        'inline placements switched to light variant',
+        () => getActivePlacements(editor),
+        (items) => items.length === 2 && items.every((p) => p.src.endsWith('.light.png')),
+      )
+      const events = await getProtocolEvents(editor)
+      const { dir } = saveRenderedArtifacts(
+        outputsRoot,
+        'inline-nvim-theme',
+        fixture,
+        lightPlacements,
+        events,
+        {
+          editorBgPresent: palette.bg === '#102030',
+          editorFgPresent: palette.fg === '#d0d0d0',
+          darkVariantInitial: darkPlacements.every((p) => p.src.endsWith('.dark.png')),
+          lightVariantSelected: lightPlacements.every((p) => p.src.endsWith('.light.png')),
+        },
+      )
+
+      // Assert
+      expect(palette.bg).toBe('#102030')
+      expect(palette.fg).toBe('#d0d0d0')
+      expect(darkPlacements.every((p) => p.src.endsWith('.dark.png'))).toBe(true)
+      expect(lightPlacements.every((p) => p.src.endsWith('.light.png'))).toBe(true)
+      for (const p of lightPlacements) {
+        expect(inspectPng(p.src).valid).toBe(true)
+      }
+      expect(existsSync(join(dir, 'summary.json'))).toBe(true)
+    })
+  })
+
+  describe('When inline_source_visible policy overrides mode', () => {
+    const getEditor = useSharedEditor()
+    const fixture = join(testdataDir, 'scroll-long.md')
+
+    beforeAll(async () => {
+      const editor = getEditor()
+      await editor.command(`edit ${fixture}`)
+      await waitFor(
+        'both diagrams rendered before policy override',
+        () => getActivePlacements(editor),
+        (items) => items.length === 2,
+      )
+    })
+
+    it('should hide only the block whose policy returns true and restore on nil fallback', async () => {
+      // Arrange
+      const editor = getEditor()
+
+      // Act: reveal block 1 (starts at line 7), keep block 2 (starts at line 25) rendered
+      await setVisibilityPolicy(editor, { 7: true, 25: false })
+      const partial = await waitFor(
+        'only second block remains placed',
+        () => getActivePlacements(editor),
+        (items) => items.length === 1,
+      )
+      await setVisibilityPolicy(editor, null)
+      const restored = await waitFor(
+        'both blocks restored on nil fallback',
+        () => getActivePlacements(editor),
+        (items) => items.length === 2,
+      )
+      const events = await getProtocolEvents(editor)
+      const { dir } = saveRenderedArtifacts(
+        outputsRoot,
+        'inline-visibility-policy',
+        fixture,
+        restored,
+        events,
+        {
+          partialPlacementRow: partial[0]?.pos[0],
+          restoredCount: restored.length,
+        },
+      )
+
+      // Assert
+      expect(partial).toHaveLength(1)
+      expect(partial[0].pos[0]).toBeGreaterThan(20)
+      expect(restored).toHaveLength(2)
+      expect(existsSync(join(dir, 'summary.json'))).toBe(true)
+    })
+  })
+
+  describe('When scrolling up across concealed image rows on Neovim 0.11.4+', () => {
+    const getEditor = useSharedEditor()
+    const fixture = join(testdataDir, 'scroll-long.md')
+
+    beforeAll(async () => {
+      const editor = getEditor()
+      await editor.command(`edit ${fixture}`)
+      await waitFor(
+        'diagrams rendered for scroll guard test',
+        () => getActivePlacements(editor),
+        (items) => items.length === 2,
+      )
+    })
+
+    it('should advance upward to line 1 without stalling and clean up mappings on detach', async () => {
+      // Arrange
+      const editor = getEditor()
+
+      // Act
+      const result = await scrollUpToTop(editor)
+      const outDir = join(outputsRoot, 'inline-scroll-guard')
+      rmSync(outDir, { recursive: true, force: true })
+      mkdirSync(outDir, { recursive: true })
+      writeFileSync(join(outDir, 'summary.json'), `${JSON.stringify(result, null, 2)}\n`, 'utf8')
+
+      // Assert
+      expect(result.hasMappingBeforeDetach).toBe(true)
+      expect(result.stalled).toBe(false)
+      expect(result.reachedTop).toBe(true)
+      expect(result.mappingClearedAfterDetach).toBe(true)
+    })
+  })
+
+  describe('When a 14-diagram multi-section Markdown document is opened, scrolled, and reloaded externally', () => {
+    const getEditor = useSharedEditor()
+    const fixture = join(testdataDir, 'multi-diagram-14.md')
+    const proofDir = join(outputsRoot, 'inline-multi-diagram-14')
+    const transitions: ViewportTelemetry[] = []
+
+    beforeAll(async () => {
+      rmSync(proofDir, { recursive: true, force: true })
+      mkdirSync(proofDir, { recursive: true })
+      const editor = getEditor()
+      await editor.command(`edit ${fixture}`)
+      await waitFor(
+        'top viewport diagrams rendered',
+        () => getActivePlacements(editor),
+        (items) => items.length >= 2,
+      )
+      // Give the viewport window a brief settle period so windowed margin blocks finish mounting.
+      await editor.lua('vim.wait(300, function() return false end)')
+    })
+
+    it('should window active placements to the visible viewport instead of mounting all 14 diagrams', async () => {
+      // Arrange
+      const editor = getEditor()
+
+      // Act
+      const topPlacements = await getActivePlacements(editor)
+      const telemetry = await captureViewportTelemetry(editor, '01-top-viewport')
+      transitions.push(telemetry)
+      const snapshot = await captureBufferSnapshot(editor, topPlacements)
+      const shot = await captureViewportScreenshot(editor, proofDir, '01-viewport-top', telemetry)
+      writeFileSync(join(proofDir, '01-viewport-top.snapshot.txt'), snapshot, 'utf8')
+
+      // Assert
+      expect(telemetry.totalBlocks).toBe(14)
+      expect(topPlacements.length).toBeGreaterThanOrEqual(2)
+      expect(topPlacements.length).toBeLessThanOrEqual(4)
+      expect(topPlacements[0].pos[0]).toBeLessThan(20)
+      expect(telemetry.liveRgbaBytes).toBeLessThan(16 * 1024 * 1024)
+      expect(telemetry.maxSingleImageRgbaMiB).toBeLessThanOrEqual(4)
+      expect(existsSync(shot.svgPath)).toBe(true)
+    })
+
+    it('should unmount off-screen top diagrams and render bottom diagrams via priority bounded concurrency', async () => {
+      // Arrange
+      const editor = getEditor()
+
+      // Act
+      await editor.lua(`
+        vim.cmd("normal! G")
+        vim.cmd("normal! zb")
+        vim.api.nvim_exec_autocmds("WinScrolled", { buffer = 0 })
+      `)
+      const bottomPlacements = await waitFor(
+        'bottom viewport diagrams rendered and top unmounted',
+        () => getActivePlacements(editor),
+        (items) => items.length >= 1 && items.every((p) => p.pos[0] > 280),
+      )
+      await editor.lua('vim.wait(250, function() return false end)')
+      const finalBottom = await getActivePlacements(editor)
+      const telemetry = await captureViewportTelemetry(editor, '02-scrolled-bottom')
+      transitions.push(telemetry)
+      const snapshot = await captureBufferSnapshot(editor, finalBottom)
+      const shot = await captureViewportScreenshot(editor, proofDir, '02-viewport-bottom', telemetry)
+      writeFileSync(join(proofDir, '02-viewport-bottom.snapshot.txt'), snapshot, 'utf8')
+
+      const renderJobs = await getRenderJobs(editor)
+      const events = await getProtocolEvents(editor)
+      const peakConcurrency = Math.max(...renderJobs.map((j) => j.peak_active))
+
+      // Assert
+      expect(finalBottom.length).toBeGreaterThanOrEqual(1)
+      expect(finalBottom.length).toBeLessThanOrEqual(4)
+      expect(finalBottom[finalBottom.length - 1].pos[0]).toBeGreaterThan(340)
+      expect(telemetry.closedCount).toBeGreaterThanOrEqual(2)
+      expect(telemetry.liveRgbaBytes).toBeLessThan(16 * 1024 * 1024)
+      expect(peakConcurrency).toBeGreaterThanOrEqual(2)
+      expect(peakConcurrency).toBeLessThanOrEqual(3)
+      expect(renderJobs.every((j) => j.variant === 'dark')).toBe(true)
+      expect(renderJobs.every((j) => j.outputs?.dark_png === true && j.outputs?.light_png === false && j.outputs?.svg === false)).toBe(true)
+      expect(events.some((e) => e.kind === 'delete_image')).toBe(true)
+      expect(existsSync(shot.svgPath)).toBe(true)
+    })
+
+    it('should bypass Snacks.image.doc._img with zero chart.mmd disk churn and refresh on external reload events', async () => {
+      // Arrange
+      const editor = getEditor()
+      const beforeCalls = await getDocImgCalls(editor)
+
+      // Act 1: invoke Snacks.image.doc._img for an owned top-level Mermaid fence (lines 7-11) vs non-mermaid
+      const bypassCheck = await editor.lua<{ ownedBypassed: boolean; nonMermaidAllowed: boolean }>(`
+        local buf = vim.api.nvim_get_current_buf()
+        local owned = package.loaded.snacks.image.doc._img({
+          buf = buf,
+          lang = "mermaid",
+          meta = { ["image.ext"] = "chart.mmd" },
+          pos = {
+            node = { range = function() return 6, 0, 0, 11, 0, 0 end },
+            meta = {},
+          },
+        })
+        local non_mermaid = package.loaded.snacks.image.doc._img({
+          buf = buf,
+          lang = "markdown",
+          meta = { ["image.type"] = "image" },
+          pos = {
+            node = { range = function() return 0, 0, 0, 0, 10, 0 end },
+            meta = {},
+          },
+        })
+        return { ownedBypassed = owned == nil, nonMermaidAllowed = non_mermaid ~= nil }
+      `)
+      const afterCalls = await getDocImgCalls(editor)
+      const chartFilesOnDisk = await getSnacksCacheChartFiles(editor)
+
+      // Act 2: external edit + FileChangedShellPost
+      const beforeSrc1 = (await getActivePlacements(editor)).map((p) => p.src).sort()
+      await editor.lua(`
+        local buf = vim.api.nvim_get_current_buf()
+        local count = vim.api.nvim_buf_line_count(buf)
+        vim.api.nvim_buf_set_lines(buf, count - 2, count - 1, false, { "  Restart14 --> FileChanged14[FileChangedShellPost]" })
+        vim.api.nvim_exec_autocmds("FileChangedShellPost", { buffer = buf })
+      `)
+      const afterFileChanged = await waitFor(
+        'reloaded diagram rendered after FileChangedShellPost',
+        () => getActivePlacements(editor),
+        (items) => {
+          const srcs = items.map((p) => p.src).sort()
+          return srcs.length >= 1 && JSON.stringify(srcs) !== JSON.stringify(beforeSrc1)
+        },
+      )
+      transitions.push(await captureViewportTelemetry(editor, '03-after-file-changed-shell-post'))
+
+      // Act 3: external edit + FocusGained
+      const beforeSrc2 = afterFileChanged.map((p) => p.src).sort()
+      await editor.lua(`
+        local buf = vim.api.nvim_get_current_buf()
+        local count = vim.api.nvim_buf_line_count(buf)
+        vim.api.nvim_buf_set_lines(buf, count - 2, count - 1, false, { "  Restart14 --> FocusGained14[FocusGained]" })
+        vim.api.nvim_exec_autocmds("FocusGained", { buffer = buf })
+      `)
+      const afterFocusGained = await waitFor(
+        'reloaded diagram rendered after FocusGained',
+        () => getActivePlacements(editor),
+        (items) => {
+          const srcs = items.map((p) => p.src).sort()
+          return srcs.length >= 1 && JSON.stringify(srcs) !== JSON.stringify(beforeSrc2)
+        },
+      )
+      transitions.push(await captureViewportTelemetry(editor, '04-after-focus-gained'))
+
+      // Act 4: external edit + mmdtoimg.refresh()
+      const beforeSrc3 = afterFocusGained.map((p) => p.src).sort()
+      await editor.lua(`
+        local buf = vim.api.nvim_get_current_buf()
+        local count = vim.api.nvim_buf_line_count(buf)
+        vim.api.nvim_buf_set_lines(buf, count - 2, count - 1, false, { "  Restart14 --> ManualRefresh14[mmdtoimg.refresh]" })
+        require("mmdtoimg").refresh()
+      `)
+      const afterRefresh = await waitFor(
+        'reloaded diagram rendered after mmdtoimg.refresh()',
+        () => getActivePlacements(editor),
+        (items) => {
+          const srcs = items.map((p) => p.src).sort()
+          return srcs.length >= 1 && JSON.stringify(srcs) !== JSON.stringify(beforeSrc3)
+        },
+      )
+      const reloadTelemetry = await captureViewportTelemetry(editor, '05-after-manual-refresh')
+      transitions.push(reloadTelemetry)
+
+      // Persist complete human-verifiable proof bundle (screenshots, snapshots, protocol + scheduler + cache logs).
+      const events = await getProtocolEvents(editor)
+      const renderJobs = await getRenderJobs(editor)
+      const reloadSnapshot = await captureBufferSnapshot(editor, afterRefresh)
+      const reloadShot = await captureViewportScreenshot(editor, proofDir, '03-viewport-after-reload', reloadTelemetry)
+      const snacksCacheAudit = {
+        ownedMermaidBypassed: bypassCheck.ownedBypassed,
+        nonMermaidImagePassedThrough: bypassCheck.nonMermaidAllowed,
+        docImgCallsBefore: beforeCalls,
+        docImgCallsAfterOwnedAndOneNonMermaid: afterCalls,
+        ownedMermaidDiskWrites: afterCalls - beforeCalls - 1,
+        snacksCacheChartMmdFiles: chartFilesOnDisk,
+      }
+
+      copyFileSync(fixture, join(proofDir, 'input.md'))
+      writeFileSync(join(proofDir, '03-viewport-after-reload.snapshot.txt'), reloadSnapshot, 'utf8')
+      writeFileSync(
+        join(proofDir, 'viewport-transitions.jsonl'),
+        `${transitions.map((t) => JSON.stringify(t)).join('\n')}\n`,
+        'utf8',
+      )
+      writeFileSync(
+        join(proofDir, 'render-jobs.jsonl'),
+        `${renderJobs.map((j) => JSON.stringify(j)).join('\n')}\n`,
+        'utf8',
+      )
+      writeFileSync(
+        join(proofDir, 'events.jsonl'),
+        `${events.map((e) => JSON.stringify(e)).join('\n')}\n`,
+        'utf8',
+      )
+      writeFileSync(join(proofDir, 'snacks-cache-audit.json'), `${JSON.stringify(snacksCacheAudit, null, 2)}\n`, 'utf8')
+      writeFileSync(
+        join(proofDir, 'summary.json'),
+        `${JSON.stringify(
+          {
+            slug: 'inline-multi-diagram-14',
+            totalDiagramsInDoc: 14,
+            peakRenderConcurrency: Math.max(...renderJobs.map((j) => j.peak_active)),
+            totalRenderJobsExecuted: renderJobs.length,
+            activeOnlyVariantVerified: renderJobs.every((j) => j.variant === 'dark' && j.outputs?.light_png === false),
+            snacksCacheAudit,
+            transitions,
+            screenshots: {
+              top: '01-viewport-top.png',
+              bottom: '02-viewport-bottom.png',
+              afterReload: '03-viewport-after-reload.png',
+            },
+          },
+          null,
+          2,
+        )}\n`,
+        'utf8',
+      )
+
+      // Assert
+      expect(bypassCheck.ownedBypassed).toBe(true)
+      expect(bypassCheck.nonMermaidAllowed).toBe(true)
+      expect(afterCalls - beforeCalls).toBe(1) // Only the non-mermaid image invoked _img; owned Mermaid had 0 writes
+      expect(chartFilesOnDisk).toEqual([])
+      expect(afterRefresh.length).toBeGreaterThanOrEqual(1)
+      expect(existsSync(reloadShot.svgPath)).toBe(true)
     })
   })
 })
@@ -494,6 +901,92 @@ describe('Given a Markdown buffer with a linked Mermaid file', () => {
         )}\n`,
         'utf8',
       )
+    })
+  })
+
+  describe('When rendered via :MmdToImgAll with excluded directories', () => {
+    const getEditor = useSharedEditor()
+    const outDir = join(outputsRoot, 'standalone-render-all')
+    const ignoredDir = join(outDir, 'node_modules')
+
+    beforeAll(async () => {
+      rmSync(outDir, { recursive: true, force: true })
+      mkdirSync(ignoredDir, { recursive: true })
+      copyFileSync(join(linkedTestdata, 'diagram.mmd'), join(outDir, 'diagram.mmd'))
+      copyFileSync(join(linkedTestdata, 'broken.mmd'), join(ignoredDir, 'ignored.mmd'))
+
+      const editor = getEditor()
+      const noticesBefore = (await getNotices(editor)).length
+      await editor.command(`MmdToImgAll ${outDir}`)
+      await waitFor(
+        'MmdToImgAll completion notice emitted',
+        async () => (await getNotices(editor)).length > noticesBefore,
+      )
+    })
+
+    it('should render valid .mmd files and skip excluded directories', async () => {
+      // Arrange
+      const editor = getEditor()
+
+      // Act
+      const dark = inspectPng(join(outDir, 'diagram.dark.png'))
+      const light = inspectPng(join(outDir, 'diagram.light.png'))
+      const svg = readFileSync(join(outDir, 'diagram.svg'), 'utf8')
+      const notices = await getNotices(editor)
+      const latest = notices[notices.length - 1]
+      writeFileSync(
+        join(outDir, 'summary.json'),
+        `${JSON.stringify({ slug: 'standalone-render-all', notice: latest?.msg, dark, light }, null, 2)}\n`,
+        'utf8',
+      )
+
+      // Assert
+      expect(dark.valid && dark.width > 0).toBe(true)
+      expect(light.valid && light.width > 0).toBe(true)
+      expect(svg).toContain('prefers-color-scheme: dark')
+      expect(existsSync(join(ignoredDir, 'ignored.svg'))).toBe(false)
+      expect(latest?.msg).toContain('rendered 1 diagrams')
+    })
+  })
+
+  describe('When auto_render is enabled and a .mmd buffer is saved', () => {
+    const getEditor = useSharedEditor()
+    const outDir = join(outputsRoot, 'standalone-auto-render')
+    const mmdPath = join(outDir, 'diagram.mmd')
+
+    beforeAll(async () => {
+      rmSync(outDir, { recursive: true, force: true })
+      mkdirSync(outDir, { recursive: true })
+      copyFileSync(join(linkedTestdata, 'diagram.mmd'), mmdPath)
+
+      const editor = getEditor()
+      await editor.lua('require("mmdtoimg").setup({ auto_render = true })')
+      await editor.command(`edit ${mmdPath}`)
+      await editor.command('write')
+      await waitFor(
+        'BufWritePost auto-render outputs written',
+        async () =>
+          existsSync(join(outDir, 'diagram.dark.png')) &&
+          existsSync(join(outDir, 'diagram.light.png')) &&
+          existsSync(join(outDir, 'diagram.svg')),
+      )
+    })
+
+    it('should publish valid PNGs and adaptive SVG on BufWritePost', () => {
+      // Arrange & Act
+      const dark = inspectPng(join(outDir, 'diagram.dark.png'))
+      const light = inspectPng(join(outDir, 'diagram.light.png'))
+      const svg = readFileSync(join(outDir, 'diagram.svg'), 'utf8')
+      writeFileSync(
+        join(outDir, 'summary.json'),
+        `${JSON.stringify({ slug: 'standalone-auto-render', dark, light }, null, 2)}\n`,
+        'utf8',
+      )
+
+      // Assert
+      expect(dark.valid && dark.width > 0).toBe(true)
+      expect(light.valid && light.width > 0).toBe(true)
+      expect(svg).toContain('prefers-color-scheme: dark')
     })
   })
 })
