@@ -1,6 +1,13 @@
 *mmdtoimg.txt*  Render Mermaid diagrams with light and dark themes
 
-MmdToImg requires Neovim 0.10 or later and the Mermaid CLI (mmdc).
+MmdToImg requires Neovim 0.10 or later (0.11.4+ for conceal_lines collapse
+and the upward scroll guard) and Mermaid CLI (mmdc) on PATH. Optional image
+previews and fast modal zoom/pan require snacks.nvim, ImageMagick (magick),
+and a terminal that supports the Kitty Graphics Protocol (Ghostty or Kitty).
+
+If you run Ghostty inside a terminal multiplexer such as Herdr or tmux, set
+SNACKS_GHOSTTY=true before snacks.nvim initializes. In tmux, also enable
+allow-passthrough (set -g allow-passthrough on).
 
 SETUP                                                       *mmdtoimg-setup*
 
@@ -11,7 +18,7 @@ Add that directory to 'runtimepath' before you call setup():
     require("mmdtoimg").setup()
 <
 See the repository README for plugin-manager installation examples.
-Saving a .mmd file generates an adaptive SVG and light/dark PNGs beside it.
+Saving a .mmd file writes an adaptive .svg and light/dark PNG files beside it.
 
 COMMANDS                                                   *mmdtoimg-commands*
 
@@ -19,8 +26,12 @@ COMMANDS                                                   *mmdtoimg-commands*
     Render the current .mmd file or the specified file.
 
 :MmdToImgAll [directory]                                    *:MmdToImgAll*
-    Render all .mmd files beneath the directory, Git root, or current directory.
-    Skip .git, node_modules, target, and .cache directories.
+    Render all .mmd files beneath the directory, Git root, or current
+    directory. Skip .git, node_modules, target, and .cache directories.
+
+:MmdToImgView [path]                                        *:MmdToImgView*
+    Open the interactive zoom and pan modal viewer for the Mermaid block,
+    Markdown image link, or .mmd buffer under the cursor, or an explicit path.
 
 CONFIGURATION                                              *mmdtoimg-config*
 >
@@ -29,12 +40,18 @@ CONFIGURATION                                              *mmdtoimg-config*
         auto_render = true,
         snacks = true,
         inline_mermaid = true,
-        theme = "default", -- or "nvim"
+        theme = "default", -- monochrome light/dark, or "nvim"
         scale = 2,
         max_png_rgba = 12 * 1024 * 1024,
         max_png_dimension = 2400,
-        inline_max_png_rgba = 4 * 1024 * 1024,
-        inline_max_png_dimension = 1600,
+        inline_max_png_rgba = 8 * 1024 * 1024,
+        inline_max_png_dimension = 2400,
+        inline_max_height_ratio = 0.75,
+        viewer_max_png_rgba = 24 * 1024 * 1024,
+        viewer_max_png_dimension = 3600,
+        viewer_max_zoom = 8,
+        viewer_crop_backend = "auto",
+        viewer_keymap = "<leader>mv",
         max_concurrency = 3,
         timeout = 120000,
         -- light_config = "/path/to/light.json",
@@ -45,63 +62,78 @@ CONFIGURATION                                              *mmdtoimg-config*
 <
 Set auto_render to false to disable rendering .mmd files on save.
 Inline previews refresh automatically unless inline_mermaid is false.
-Scale multiplies the PNG resolution. max_png_rgba and max_png_dimension clamp
-standalone PNGs; inline_max_png_rgba and inline_max_png_dimension apply
-tighter terminal-safe limits to inline previews. max_concurrency bounds
-parallel render workers (default 3). Timeout is milliseconds per CLI command.
-Custom Mermaid configurations must produce the same layout for both themes.
+Scale sets the PNG resolution multiplier. max_png_rgba and max_png_dimension
+limit standalone PNG files. inline_max_png_rgba, inline_max_png_dimension,
+and inline_max_height_ratio bound inline previews to full usable buffer width
+and a safe fraction of window height. viewer_max_png_rgba,
+viewer_max_png_dimension, viewer_max_zoom, viewer_crop_backend, and
+viewer_keymap configure the modal viewer. max_concurrency bounds parallel
+render workers (default 3). timeout is milliseconds per CLI command.
 
-Set theme = "nvim" to use the active Normal, Function, Comment, String, Type,
-and DiagnosticWarn highlights. Missing colors fall back to bundled defaults.
-Transparent backgrounds use the bundled opaque background. If Normal has no
-foreground or background, the entire bundled palette is used.
-Only the variant matching 'background' uses the editor palette; the opposite
-variant keeps its bundled palette. Custom light_config/dark_config files take
-priority. Their themeVariables.background also sets the PNG canvas background.
-Inline previews refresh after colorscheme and background changes. Save or render
-standalone diagrams again to update their exported colors.
-The default theme = "default" keeps exports independent of editor colors.
+The default theme (theme = "default") renders clean monochrome light and dark
+diagrams without extra colored node overrides. Set theme = "nvim" to use the
+active Normal, Function, Comment, String, Type, and DiagnosticWarn highlights.
+Missing colors use the monochrome fallback. Transparent Normal backgrounds
+use an opaque monochrome canvas (#0a0a0a for dark, #ffffff for light). Only
+the variant matching 'background' uses Neovim colors. Custom light_config and
+dark_config files take priority and set the PNG canvas via
+themeVariables.background.
 
 SNACKS INTEGRATION                                         *mmdtoimg-snacks*
 
-MmdToImg detects Snacks and enables image previews automatically.
-No additional Snacks configuration is needed.
-An existing custom resolver remains available for other image sources.
-Set snacks = false in setup() to disable automatic integration.
-SVG links resolve to the PNG matching vim.o.background when it exists.
-Images refresh after generation and when the editor background changes.
-Browser SVGs select their theme with prefers-color-scheme.
+MmdToImg detects snacks.nvim and enables image previews automatically.
+Existing custom resolvers stay active for other image sources. Set
+snacks = false to disable automatic integration. SVG links resolve to the
+PNG matching vim.o.background when that PNG exists. Images refresh after
+rendering and when vim.o.background changes.
 
-MmdToImg renders top-level Mermaid fences; Snacks displays the finished PNG.
-Owned top-level blocks bypass Snacks.image.doc._img so Snacks does not write
-duplicate *-content.chart.mmd files to its cache.
-By default, previews appear in normal mode, even with the cursor in the block.
-Enter Insert mode inside the block to edit; return to normal mode for the
-image. Only the edited block toggles while untouched sibling blocks stay
-mounted. Opening Markdown, scrolling, editing blocks, external reloads
-(FileChangedShellPost, FocusGained, or require("mmdtoimg").refresh()), and
-colorscheme/background changes refresh previews without a command.
-Active placements are windowed to the visible viewport plus a margin updated
-on WinScrolled, unmounting far-off-screen blocks to limit terminal image
-memory. Visible blocks are prioritized in the parallel render queue, and
-inline previews render only the active vim.o.background PNG on demand.
-Failed inline renders display MmdToImgError virtual lines without concealing
-source. The Markdown source is not changed. Window conceal settings are
-restored when editing source or disabling inline previews.
-Inline images use MmdToImg's configuration-aware cache, not adjacent files.
-All renderer settings apply, exactly as for .mmd files. Images fit the usable
-window area including number/sign columns. A supported terminal is required.
-An optional inline_source_visible(buf, first, last) callback overrides the
-fallback visibility rule. Fence rows are one-based and inclusive. Return true
-for source, false for preview, or nil for the default behavior. This preserves
-render-markdown integrations using render_modes and anti_conceal in every mode.
-Unchanged refreshes preserve image placements rather than rebuilding them.
-On Neovim 0.11.4+, inline previews guard CTRL-Y and upward mouse scrolling against
-Neovim's conceal_lines/virtual-line scrolling loop. Existing user mappings are
-kept. Snacks scroll animations are paused for buffers with diagram previews.
-Buffer settings and added mappings are restored when previews close.
+MmdToImg renders top-level Mermaid fences and snacks.nvim displays the PNG.
+Owned top-level blocks bypass Snacks.image.doc._img so snacks.nvim does not
+write duplicate *-content.chart.mmd files to its cache. By default, previews
+appear in normal mode even when the cursor is inside the block. Enter Insert
+mode inside a block to edit its source, and return to normal mode for the
+preview. Only the edited block toggles while sibling blocks stay mounted.
 
-Nested list/blockquote fences remain available to Snacks' own renderer.
-Set inline_mermaid = false to retain Snacks' original inline configuration.
+Active placements window to the visible viewport plus a margin updated on
+WinScrolled, unmounting off-screen blocks to limit terminal memory. Visible
+blocks run first in the render queue and render only the active background
+PNG. The inline cache prunes old files and keeps the newest 80 PNG files.
+Inline rendering composes lua/image_viewer/ so images fill usable buffer
+width up to inline_max_height_ratio of window height. On Neovim 0.11.4+,
+fence and wrapped body lines use conceal_lines so no trailing blank rows
+appear. Failed inline renders show MmdToImgError virtual lines without
+concealing source.
+
+An optional inline_source_visible(buf, first, last) callback overrides
+visibility per block. Fence rows are one-based and inclusive. Return true for
+source, false for preview, or nil for the default rule. On Neovim 0.11.4+,
+buffers with inline diagrams guard CTRL-Y and upward mouse scrolling against
+Neovim's conceal_lines scroll stall. Existing mappings and options return
+when previews close.
+
+Nested list or blockquote fences stay available to snacks.nvim. Set
+inline_mermaid = false to keep the built-in snacks.nvim Mermaid renderer.
+
+MODAL VIEWER                                               *mmdtoimg-viewer*
+
+Run :MmdToImgView [path] or press viewer_keymap (default <leader>mv) to open
+the interactive modal viewer backed by image_viewer and Snacks.win. The modal
+matches the Normal background, uses FloatTitle for border and hints, and
+locks window scrolling. Keys:
+  + / =         Zoom in (up to viewer_max_zoom, default 800%)
+  - / _         Zoom out (down to 25%)
+  h j k l       Fine pan (6% of viewport; arrow keys supported)
+  H J K L       Fast pan (40% of viewport)
+  0 / f         Reset to fit window
+  q / <Esc>     Close modal and release terminal image memory
+
+The modal displays cached inline PNGs immediately and upgrades in the
+background to a high-resolution viewer render while keeping zoom and pan.
+In auto mode, the modal decodes the PNG once into memory with magick and
+sends bounded raw f=32 frames over Kitty Unicode placeholders. Each new frame
+deletes the previous terminal image ID immediately. Modal crop temp files use
+a two-file ring and delete on close or Neovim exit. The viewer cache keeps
+the newest 30 PNG files. Set viewer_crop_backend = "kitty" for native Kitty
+x, y, w, h coordinates, or "magick" to force ImageMagick cropping.
 
 vim:tw=78:ts=4:ft=help:norl:

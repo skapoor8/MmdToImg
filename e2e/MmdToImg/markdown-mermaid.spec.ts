@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import {
   copyFileSync,
   existsSync,
@@ -16,13 +17,17 @@ import {
   captureViewportTelemetry,
   configureNvimTheme,
   getActivePlacements,
+  getConcealLinesDetails,
   getDocImgCalls,
   getErrorLines,
   getFenceMarkCount,
+  getModalState,
   getNotices,
   getProtocolEvents,
   getRenderJobs,
   getSnacksCacheChartFiles,
+  getTerminalRequests,
+  resizeUi,
   saveRenderedArtifacts,
   scrollUpToTop,
   setVisibilityPolicy,
@@ -118,8 +123,8 @@ describe('Given a Markdown buffer with an inline Mermaid fence', () => {
         const base = p.src.replace(/\.(light|dark)\.png$/, '')
         const dark = inspectPng(`${base}.dark.png`)
         expect(dark.valid && dark.width > 0 && dark.height > 0).toBe(true)
-        expect(Math.max(dark.width, dark.height)).toBeLessThanOrEqual(1600)
-        expect(dark.width * dark.height * 4).toBeLessThanOrEqual(4 * 1024 * 1024)
+        expect(Math.max(dark.width, dark.height)).toBeLessThanOrEqual(2400)
+        expect(dark.width * dark.height * 4).toBeLessThanOrEqual(8 * 1024 * 1024)
         expect(existsSync(`${base}.light.png`)).toBe(false)
         expect(existsSync(`${base}.svg`)).toBe(false)
       }
@@ -240,8 +245,8 @@ describe('Given a Markdown buffer with an inline Mermaid fence', () => {
       expect(diagrams).toHaveLength(2)
       for (const d of diagrams) {
         expect(d.dark?.valid && d.dark.width > 0 && d.dark.height > 0).toBe(true)
-        expect(Math.max(d.dark!.width, d.dark!.height)).toBeLessThanOrEqual(1600)
-        expect(d.dark!.width * d.dark!.height * 4).toBeLessThanOrEqual(4 * 1024 * 1024)
+        expect(Math.max(d.dark!.width, d.dark!.height)).toBeLessThanOrEqual(2400)
+        expect(d.dark!.width * d.dark!.height * 4).toBeLessThanOrEqual(8 * 1024 * 1024)
       }
     })
 
@@ -987,6 +992,389 @@ describe('Given a Markdown buffer with a linked Mermaid file', () => {
       expect(dark.valid && dark.width > 0).toBe(true)
       expect(light.valid && light.width > 0).toBe(true)
       expect(svg).toContain('prefers-color-scheme: dark')
+    })
+  })
+})
+
+describe('Given a Markdown buffer in a wide window (160x48)', () => {
+  const getEditor = useSharedEditor()
+  const fixture = join(testdataDir, 'wrapped-wide.md')
+
+  beforeAll(async () => {
+    const editor = getEditor()
+    await resizeUi(editor, 160, 48)
+    await editor.command('set wrap')
+    await editor.command(`edit ${fixture}`)
+    await waitFor(
+      'wrapped-wide diagram rendered',
+      () => getActivePlacements(editor),
+      (items) => items.length === 1,
+    )
+    const placements = await getActivePlacements(editor)
+    const snapshot = await captureBufferSnapshot(editor, placements)
+    const events = await getProtocolEvents(editor)
+    const conceal = await getConcealLinesDetails(editor)
+    const { dir } = saveRenderedArtifacts(outputsRoot, 'wide-wrapped-inline', fixture, placements, events, {
+      placements: placements.length,
+      maxWidth: placements[0]?.maxWidth,
+      maxHeight: placements[0]?.maxHeight,
+      conceal,
+    })
+    writeFileSync(join(dir, 'rendered-buffer.snapshot.txt'), snapshot, 'utf8')
+    const telemetry = await captureViewportTelemetry(editor, 'wide-wrapped-inline')
+    await captureViewportScreenshot(editor, dir, 'viewport-screenshot', telemetry)
+  })
+
+  describe('When an inline Mermaid block renders', () => {
+    it('then placement width exceeds 80 columns', async () => {
+      // Arrange
+      const editor = getEditor()
+
+      // Act
+      const placements = await getActivePlacements(editor)
+
+      // Assert
+      expect(placements).toHaveLength(1)
+      expect(placements[0]!.maxWidth).toBeGreaterThan(80)
+    })
+
+    it('then placement height stays within 75% of window height', async () => {
+      // Arrange
+      const editor = getEditor()
+
+      // Act
+      const placements = await getActivePlacements(editor)
+      const winHeight = await editor.value<number>('vim.api.nvim_win_get_height(0)')
+
+      // Assert
+      expect(placements[0]!.maxHeight).toBeLessThanOrEqual(Math.floor(winHeight * 0.75))
+    })
+  })
+
+  describe('When wrap is enabled on a wide-line Mermaid block (wrapped-wide.md)', () => {
+    it('then fence and surplus body lines collapse with conceal_lines', async () => {
+      // Arrange
+      const editor = getEditor()
+
+      // Act
+      const placements = await getActivePlacements(editor)
+      const conceal = await getConcealLinesDetails(editor)
+
+      // Assert
+      expect(placements[0]!.range[0]).toBe(placements[0]!.range[2])
+      expect(conceal.fenceMarks).toBe(2)
+      expect(conceal.bodyMarks).toBe(1)
+      expect(conceal.allUseConcealLines).toBe(true)
+    })
+
+    it('then rendered-buffer.snapshot.txt records zero trailing blank rows', () => {
+      // Arrange & Act
+      const snapshotPath = join(outputsRoot, 'wide-wrapped-inline', 'rendered-buffer.snapshot.txt')
+      const snapshot = readFileSync(snapshotPath, 'utf8')
+
+      // Assert
+      expect(existsSync(snapshotPath)).toBe(true)
+      expect(snapshot).toContain('Closing line immediately after the Mermaid block.')
+      expect(snapshot).not.toContain('A[')
+    })
+  })
+})
+
+describe('Given a Markdown buffer with rendered diagrams and :MmdToImgView', () => {
+  const getEditor = useSharedEditor()
+  const fixture = join(testdataDir, 'wrapped-wide.md')
+
+  beforeAll(async () => {
+    const editor = getEditor()
+    await resizeUi(editor, 160, 48)
+    await editor.command(`edit ${fixture}`)
+    await waitFor(
+      'diagram ready before modal tests',
+      () => getActivePlacements(editor),
+      (items) => items.length === 1,
+    )
+  })
+
+  describe('When :MmdToImgView runs on plain text', () => {
+    let noticeCountBefore = 0
+
+    beforeAll(async () => {
+      const editor = getEditor()
+      await editor.lua('vim.api.nvim_win_set_cursor(0, { 1, 0 })')
+      noticeCountBefore = (await getNotices(editor)).length
+      await editor.command('MmdToImgView')
+    })
+
+    it('then a warning notice fires', async () => {
+      // Arrange
+      const editor = getEditor()
+
+      // Act
+      const notices = await getNotices(editor)
+
+      // Assert
+      expect(notices.length).toBeGreaterThan(noticeCountBefore)
+      expect(notices[notices.length - 1]!.msg).toContain('No Mermaid block')
+    })
+
+    it('then no modal window opens', async () => {
+      // Arrange
+      const editor = getEditor()
+
+      // Act
+      const modal = await getModalState(editor)
+
+      // Assert
+      expect(modal.open).toBe(false)
+    })
+  })
+
+  describe('When :MmdToImgView runs on a Mermaid block', () => {
+    beforeAll(async () => {
+      const editor = getEditor()
+      await editor.lua('vim.api.nvim_win_set_cursor(0, { 6, 0 })')
+      await editor.command('MmdToImgView')
+      await waitFor(
+        'modal opened with initial image',
+        () => getModalState(editor),
+        (state) => state.open && typeof state.pngPath === 'string',
+      )
+    })
+
+    it('then the modal opens at fit zoom', async () => {
+      // Arrange
+      const editor = getEditor()
+
+      // Act
+      const modal = await getModalState(editor)
+
+      // Assert
+      expect(modal.open).toBe(true)
+      expect(modal.zoomPct).toBe(100)
+    })
+
+    it('then an initial Kitty virtual placement is sent', async () => {
+      // Arrange
+      const editor = getEditor()
+
+      // Act
+      const puts = (await getTerminalRequests(editor)).filter((r) => r.a === 'p' && r.U === 1)
+
+      // Assert
+      expect(puts.length).toBeGreaterThanOrEqual(1)
+      const first = puts[puts.length - 1]!
+      expect(first.c).toBeGreaterThan(0)
+      expect(first.r).toBeGreaterThan(0)
+    })
+  })
+
+  describe('Given an open modal viewer (converged state)', () => {
+    const outDir = join(outputsRoot, 'modal-zoom-pan')
+    const stepTelemetry: Record<string, unknown>[] = []
+    let imgIdBeforeClose = 0
+    let hiresZoomBefore = 0
+    let hiresCxBefore = 0
+
+    const saveCurrentModalFrame = async (editor: ReturnType<typeof getEditor>, filename: string, stepName: string) => {
+      mkdirSync(outDir, { recursive: true })
+      const info = await editor.lua<{
+        pngPath?: string
+        magickFile?: string
+        rgbaSize?: { w: number; h: number }
+        rect?: { x: number; y: number; w: number; h: number; dst_cols: number; dst_rows: number }
+        title?: string
+        zoomPct?: number
+        cx?: number
+        cy?: number
+        imgW?: number
+        imgH?: number
+      }>(`
+        local viewer = require("mmdtoimg").viewer
+        local a = viewer.modal.active
+        local st = a and a.vp and viewer.viewport.status(a.vp) or nil
+        return {
+          pngPath = a and a.png_path or nil,
+          magickFile = a and a.magick_file or nil,
+          rgbaSize = a and a.last_rgba_size or nil,
+          rect = a and a.last_rect or nil,
+          title = a and a.title or nil,
+          zoomPct = st and st.zoom_pct or nil,
+          cx = a and a.vp and a.vp.cx or nil,
+          cy = a and a.vp and a.vp.cy or nil,
+          imgW = a and a.vp and a.vp.img_w or nil,
+          imgH = a and a.vp and a.vp.img_h or nil,
+        }
+      `)
+      const dest = join(outDir, filename)
+      if (info.magickFile && info.magickFile.endsWith('.rgba') && info.rgbaSize && existsSync(info.magickFile)) {
+        spawnSync('magick', [
+          '-size',
+          `${info.rgbaSize.w}x${info.rgbaSize.h}`,
+          '-depth',
+          '8',
+          `rgba:${info.magickFile}`,
+          dest,
+        ])
+      } else if (info.magickFile && existsSync(info.magickFile)) {
+        copyFileSync(info.magickFile, dest)
+      } else if (info.pngPath && existsSync(info.pngPath)) {
+        copyFileSync(info.pngPath, dest)
+      }
+      stepTelemetry.push({ step: stepName, file: filename, ...info })
+      return info
+    }
+
+    it('when pressing +, l, and h, then viewport zooms and pans right and left via fast in-memory RGBA crop and saves visual PNGs', async () => {
+      // Arrange
+      const editor = getEditor()
+      rmSync(outDir, { recursive: true, force: true })
+      mkdirSync(outDir, { recursive: true })
+      await waitFor(
+        'initial RGBA buffer decoded',
+        () => editor.lua<boolean>('return require("mmdtoimg").viewer.modal.active.rgba_buf ~= nil'),
+        (ready) => ready === true,
+      )
+      await saveCurrentModalFrame(editor, '01-fit.png', 'fit')
+
+      // Act: zoom in with +++
+      await editor.keys('+++')
+      await waitFor(
+        'modal zoomed',
+        () => getModalState(editor),
+        (state) => state.open && (state.zoomPct ?? 100) > 200,
+      )
+      const zoomedInfo = await saveCurrentModalFrame(editor, '02-zoomed.png', 'zoomed')
+
+      // Act: pan right with l
+      await editor.keys('l')
+      await waitFor(
+        'panned right',
+        () => editor.lua<number>('return require("mmdtoimg").viewer.modal.active.last_rect.x'),
+        (x) => x > (zoomedInfo.rect?.x ?? 0),
+      )
+      const rightInfo = await saveCurrentModalFrame(editor, '03-panned-right.png', 'panned-right')
+
+      // Act: pan left with h
+      await editor.keys('h')
+      await waitFor(
+        'panned left',
+        () => editor.lua<number>('return require("mmdtoimg").viewer.modal.active.last_rect.x'),
+        (x) => x < (rightInfo.rect?.x ?? 0),
+      )
+      const leftInfo = await saveCurrentModalFrame(editor, '04-panned-left.png', 'panned-left')
+
+      const modal = await getModalState(editor)
+      hiresZoomBefore = modal.zoomPct ?? 100
+      hiresCxBefore = modal.cx ?? 0.5
+
+      // Assert
+      expect(zoomedInfo.rect!.w).toBeLessThan(modal.imgW!)
+      expect(rightInfo.rect!.x).toBeGreaterThan(zoomedInfo.rect!.x)
+      expect(leftInfo.rect!.x).toBeLessThan(rightInfo.rect!.x)
+      expect(modal.title).toContain(`${modal.zoomPct}%`)
+      expect(existsSync(join(outDir, '01-fit.png'))).toBe(true)
+      expect(existsSync(join(outDir, '02-zoomed.png'))).toBe(true)
+      expect(existsSync(join(outDir, '03-panned-right.png'))).toBe(true)
+      expect(existsSync(join(outDir, '04-panned-left.png'))).toBe(true)
+    })
+
+    it('when the background hi-res render finishes, then the modal swaps to the higher-resolution PNG while preserving zoom and focal center', async () => {
+      // Arrange
+      const editor = getEditor()
+
+      // Act
+      await waitFor(
+        'hi-res viewer render and RGBA decode complete',
+        () =>
+          editor.lua<{ open: boolean; loading: boolean; hasRgba: boolean }>(`
+            local a = require("mmdtoimg").viewer.modal.active
+            if not a or a.closed then return { open = false, loading = false, hasRgba = false } end
+            return { open = true, loading = a.loading_hires == true, hasRgba = a.rgba_buf ~= nil and a.rgba_src == a.png_path }
+          `),
+        (st) => st.open && !st.loading && st.hasRgba,
+        60000,
+      )
+      await saveCurrentModalFrame(editor, '05-hires-zoomed.png', 'hires-zoomed')
+      const modal = await getModalState(editor)
+
+      // Assert
+      expect(modal.pngPath).toContain('/viewer/')
+      expect(modal.imgW).toBeGreaterThan(2000)
+      expect(modal.zoomPct).toBe(hiresZoomBefore)
+      expect(Math.abs((modal.cx ?? 0.5) - hiresCxBefore)).toBeLessThan(0.05)
+      expect(existsSync(join(outDir, '05-hires-zoomed.png'))).toBe(true)
+    })
+
+    it('when pressing f and then -, then viewport resets to 100% and zooms out cleanly below 100%', async () => {
+      // Arrange
+      const editor = getEditor()
+
+      // Act: reset to 100% with f
+      await editor.keys('f')
+      await waitFor(
+        'modal zoom reset to 100% via f',
+        () => getModalState(editor),
+        (state) => state.open && state.zoomPct === 100,
+      )
+      const resetInfo = await saveCurrentModalFrame(editor, '06-reset-f.png', 'reset-f')
+
+      // Act: zoom out below 100% with -
+      await editor.keys('-')
+      await waitFor(
+        'modal zoomed out below 100%',
+        () => getModalState(editor),
+        (state) => state.open && (state.zoomPct ?? 100) < 100,
+      )
+      const zoomedOutInfo = await saveCurrentModalFrame(editor, '07-zoomed-out.png', 'zoomed-out')
+      const modal = await getModalState(editor)
+      imgIdBeforeClose = modal.kittyImgId ?? 0
+
+      const events = await getProtocolEvents(editor)
+      writeFileSync(join(outDir, 'protocol-events.json'), `${JSON.stringify(events, null, 2)}\n`, 'utf8')
+      writeFileSync(join(outDir, 'steps-telemetry.json'), `${JSON.stringify(stepTelemetry, null, 2)}\n`, 'utf8')
+
+      // Assert
+      expect(resetInfo.rect!.x).toBe(0)
+      expect(resetInfo.rect!.y).toBe(0)
+      expect(resetInfo.rect!.w).toBe(modal.imgW)
+      expect(resetInfo.rect!.h).toBe(modal.imgH)
+      expect(zoomedOutInfo.zoomPct!).toBeLessThan(100)
+      expect(zoomedOutInfo.rect!.dst_cols).toBeLessThan(resetInfo.rect!.dst_cols)
+      expect(zoomedOutInfo.rect!.dst_rows).toBeLessThan(resetInfo.rect!.dst_rows)
+      expect(existsSync(join(outDir, '06-reset-f.png'))).toBe(true)
+      expect(existsSync(join(outDir, '07-zoomed-out.png'))).toBe(true)
+    })
+
+    describe('When pressing q', () => {
+      let sentAfterClose = true
+
+      beforeAll(async () => {
+        const editor = getEditor()
+        await editor.lua('_G.__mmd_e2e_modal_img = require("mmdtoimg").viewer.modal.active.kitty_img')
+        await editor.keys('q')
+        await waitFor(
+          'modal closed',
+          () => getModalState(editor),
+          (state) => !state.open,
+        )
+        sentAfterClose = await editor.lua<boolean>('return _G.__mmd_e2e_modal_img.sent == true')
+      })
+
+      it('then the floating window closes', async () => {
+        const editor = getEditor()
+        const modal = await getModalState(editor)
+        expect(modal.open).toBe(false)
+      })
+
+      it('then the terminal placement is deleted', async () => {
+        const editor = getEditor()
+        const dels = (await getTerminalRequests(editor)).filter((r) => r.a === 'd' && r.i === imgIdBeforeClose)
+        expect(dels.length).toBeGreaterThanOrEqual(1)
+      })
+
+      it('then img.sent resets to false', () => {
+        expect(sentAfterClose).toBe(false)
+      })
     })
   })
 })

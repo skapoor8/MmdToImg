@@ -4,6 +4,17 @@ local M = {}
 M.MINIMAL_PNG = "\137PNG\r\n\26\n\0\0\0\13IHDR\0\0\0\2\0\0\0\3"
 M.TINY_PNG = "\137PNG\r\n\26\n\0\0\0\13IHDR\0\0\0\1\0\0\0\1"
 
+function M.make_png(width, height)
+	local function u32be(n)
+		local b1 = math.floor(n / 16777216) % 256
+		local b2 = math.floor(n / 65536) % 256
+		local b3 = math.floor(n / 256) % 256
+		local b4 = n % 256
+		return string.char(b1, b2, b3, b4)
+	end
+	return "\137PNG\r\n\26\n\0\0\0\13IHDR" .. u32be(width) .. u32be(height)
+end
+
 function M.write_bytes(path, bytes)
 	local fd = assert(io.open(path, "wb"))
 	fd:write(bytes)
@@ -50,6 +61,7 @@ function M.fake_snacks_backend(opts)
 	local state = {
 		placements = {},
 		images = {},
+		requests = {},
 		active = 0,
 		active_by_row = {},
 		closed = 0,
@@ -57,11 +69,58 @@ function M.fake_snacks_backend(opts)
 		setups = 0,
 		matches = opts.matches or {},
 	}
+	local next_img_id = 100
+	local cell_w = opts.cell_width or 9
+	local cell_h = opts.cell_height or 18
+	local placeholders = opts.placeholders ~= false
 	local backend = {
 		config = { enabled = false, doc = { enabled = false }, resolve = opts.resolve },
 		setup = function()
 			state.setups = state.setups + 1
 		end,
+		terminal = {
+			size = function()
+				return {
+					cell_width = cell_w,
+					cell_height = cell_h,
+					columns = vim.o.columns,
+					rows = vim.o.lines,
+					width = vim.o.columns * cell_w,
+					height = vim.o.lines * cell_h,
+				}
+			end,
+			env = function()
+				return {
+					name = placeholders and "ghostty" or "wezterm",
+					supported = true,
+					placeholders = placeholders,
+				}
+			end,
+			request = function(req)
+				state.requests[#state.requests + 1] = vim.deepcopy(req)
+			end,
+		},
+		image = {
+			new = function(src)
+				local img = state.images[src]
+				if not img then
+					next_img_id = next_img_id + 1
+					img = { id = next_img_id, src = src, sent = false, placements = {} }
+					function img:send()
+						if not self.sent then
+							self.sent = true
+							state.sent_count = state.sent_count + 1
+							state.requests[#state.requests + 1] = { t = "f", i = self.id, src = self.src }
+						end
+					end
+					state.images[src] = img
+				end
+				if not img.sent then
+					img:send()
+				end
+				return img
+			end,
+		},
 		doc = {
 			attach = function() end,
 			find = function(_, cb)
@@ -72,7 +131,14 @@ function M.fake_snacks_backend(opts)
 			new = function(_, src, config)
 				local img = state.images[src]
 				if not img then
-					img = { src = src, sent = false, placements = {} }
+					next_img_id = next_img_id + 1
+					img = { id = next_img_id, src = src, sent = false, placements = {} }
+					function img:send()
+						if not self.sent then
+							self.sent = true
+							state.sent_count = state.sent_count + 1
+						end
+					end
 					state.images[src] = img
 				end
 				if not img.sent then

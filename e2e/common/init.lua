@@ -9,6 +9,7 @@ local state = {
 	placements = {},
 	images = {},
 	events = {},
+	requests = {},
 	notices = {},
 	doc_img_calls = 0,
 	doc_img_events = {},
@@ -31,6 +32,54 @@ local next_id = 0
 local backend = {
 	config = { enabled = false, doc = { enabled = false } },
 	setup = function() end,
+	terminal = {
+		size = function()
+			return {
+				cell_width = 9,
+				cell_height = 18,
+				columns = vim.o.columns,
+				rows = vim.o.lines,
+				width = vim.o.columns * 9,
+				height = vim.o.lines * 18,
+			}
+		end,
+		env = function()
+			return { name = "ghostty", supported = true, placeholders = true }
+		end,
+		request = function(req)
+			local copy = vim.deepcopy(req)
+			copy.ts_ms = now_ms()
+			state.requests[#state.requests + 1] = copy
+			state.events[#state.events + 1] = {
+				ts_ms = copy.ts_ms,
+				kind = copy.a == "p" and "kitty_put" or (copy.a == "d" and "kitty_del" or "kitty_req"),
+				id = copy.i or 0,
+				src = copy.src or "",
+				req = copy,
+			}
+		end,
+	},
+	image = {
+		new = function(src)
+			local img = state.images[src]
+			if not img then
+				next_id = next_id + 1
+				img = { id = next_id, src = src, sent = false, send_count = 0, placements = {} }
+				function img:send()
+					if not self.sent then
+						self.sent = true
+						self.send_count = self.send_count + 1
+						state.events[#state.events + 1] = { ts_ms = now_ms(), kind = "send", id = self.id, src = self.src }
+					end
+				end
+				state.images[src] = img
+			end
+			if not img.sent then
+				img:send()
+			end
+			return img
+		end,
+	},
 	doc = {
 		attach = function() end,
 		_img = function(ctx)

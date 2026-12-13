@@ -111,7 +111,7 @@ bdd.describe("Given theme snapshots and cache key derivation", function()
 
 			-- Assert
 			assert(theme.key("A --> B", changed) ~= key, "Highlight changes must invalidate inline cache")
-			assert(changed.themes.dark.background == "#0f172a", "Transparent themes need an opaque fallback")
+			assert(changed.themes.dark.background == "#0a0a0a", "Transparent themes need an opaque fallback")
 		end
 	)
 

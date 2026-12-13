@@ -9,7 +9,7 @@ local files = {}
 if vim.fn.filereadable("tests/config_spec.lua") == 1 then
 	files[#files + 1] = "tests/config_spec.lua"
 end
-local dirs = { "tests/utils", "tests/services", "tests/ui" }
+local dirs = { "tests/image_viewer", "tests/utils", "tests/services", "tests/ui" }
 for _, dir in ipairs(dirs) do
 	if vim.fn.isdirectory(dir) == 1 then
 		for _, path in

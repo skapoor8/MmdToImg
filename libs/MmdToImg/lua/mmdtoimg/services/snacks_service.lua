@@ -6,9 +6,14 @@ return Service.define({
 	initial_state = function()
 		return {
 			resolver = nil,
+			image = nil,
 		}
 	end,
 	methods = {
+		image = function(self)
+			return self.state.image
+		end,
+
 		refresh = function()
 			for _, buf in ipairs(vim.api.nvim_list_bufs()) do
 				if
@@ -37,6 +42,7 @@ return Service.define({
 			end
 			snacks.config.image.enabled = true
 			local image = snacks.image
+			self.state.image = image
 			image.config.enabled = true
 			image.config.doc.enabled = true
 			self:emit("attached", image)

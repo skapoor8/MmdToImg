@@ -75,7 +75,7 @@ function M.snapshot(options, root)
 		end
 		settings.themes[variant] = {
 			config = config,
-			background = (config.themeVariables or {}).background or (variant == "light" and "#ffffff" or "#0f172a"),
+			background = (config.themeVariables or {}).background or (variant == "light" and "#ffffff" or "#0a0a0a"),
 		}
 	end
 	if options.puppeteer_config then
@@ -92,6 +92,7 @@ function M.key(content, settings)
 		scale = settings.scale,
 		max_png_rgba = settings.max_png_rgba,
 		max_png_dimension = settings.max_png_dimension,
+		target_pixel_width = settings.target_pixel_width,
 		themes = settings.themes,
 		puppeteer = settings.puppeteer,
 		version = "inline-v4",

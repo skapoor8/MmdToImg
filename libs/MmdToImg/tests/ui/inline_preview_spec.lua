@@ -631,8 +631,8 @@ bdd.describe("Given InlinePreview UI component orchestration", function()
 		assert(#render_calls == 1, "Off-screen bottom block should not be rendered yet")
 		assert(render_calls[1].variant == vim.o.background)
 		assert(render_calls[1].priority == true)
-		assert(render_calls[1].max_png_rgba == 4 * 1024 * 1024)
-		assert(render_calls[1].max_png_dimension == 1600)
+		assert(render_calls[1].max_png_rgba == 8 * 1024 * 1024)
+		assert(render_calls[1].max_png_dimension == 2400)
 
 		-- Act: scroll to bottom of document
 		vim.api.nvim_win_set_cursor(0, { bottom_start + 1, 0 })
@@ -765,5 +765,117 @@ bdd.describe("Given InlinePreview UI component orchestration", function()
 		-- Act & Assert: stop restores original _img
 		preview:stop()
 		assert(backend.doc._img == original_img, "stop() must restore original Snacks.image.doc._img")
+	end)
+
+	bdd.describe("Given inline preview enabled on a Markdown buffer with viewer_keymap", function()
+		local keymap_preview
+		local view_calls
+		local backend
+
+		bdd.before_each(function()
+			view_calls = 0
+			backend = helpers.fake_snacks_backend()
+			keymap_preview = InlinePreview.new({
+				on_view = function()
+					view_calls = view_calls + 1
+				end,
+			})
+			vim.cmd.enew()
+			buf = vim.api.nvim_get_current_buf()
+			vim.bo[buf].filetype = "markdown"
+			vim.api.nvim_buf_set_lines(buf, 0, -1, false, {
+				"# Title",
+				"```mermaid",
+				"flowchart LR",
+				"A --> B",
+				"```",
+			})
+		end)
+
+		bdd.after_each(function()
+			keymap_preview:stop()
+		end)
+
+		bdd.it("when mounted with no conflicting user map, then viewer_keymap binds locally", function()
+			-- Arrange
+			local fake = {
+				render = function(_, cb)
+					cb()
+				end,
+			}
+			keymap_preview:configure(
+				fake,
+				{ command = "mmdc", scale = 2, snacks = true, inline_mermaid = true, viewer_keymap = "gV" },
+				root,
+				backend
+			)
+
+			-- Act
+			keymap_preview:render(buf)
+			local mapped = vim.api.nvim_buf_call(buf, function()
+				return vim.fn.maparg("gV", "n", false, true)
+			end)
+			mapped.callback()
+
+			-- Assert
+			assert(type(mapped.callback) == "function")
+			assert(view_calls == 1)
+		end)
+
+		bdd.it("when mounted with an existing user map on viewer_keymap, then the user map stays intact", function()
+			-- Arrange
+			local user_calls = 0
+			local user_cb = function()
+				user_calls = user_calls + 1
+			end
+			vim.keymap.set("n", "gV", user_cb, { buffer = buf })
+			local fake = {
+				render = function(_, cb)
+					cb()
+				end,
+			}
+			keymap_preview:configure(
+				fake,
+				{ command = "mmdc", scale = 2, snacks = true, inline_mermaid = true, viewer_keymap = "gV" },
+				root,
+				backend
+			)
+
+			-- Act
+			keymap_preview:render(buf)
+			local mapped = vim.api.nvim_buf_call(buf, function()
+				return vim.fn.maparg("gV", "n", false, true)
+			end)
+			mapped.callback()
+
+			-- Assert
+			assert(mapped.callback == user_cb)
+			assert(user_calls == 1 and view_calls == 0)
+		end)
+
+		bdd.it("when unmounted, then the plugin-owned viewer_keymap is removed", function()
+			-- Arrange
+			local fake = {
+				render = function(_, cb)
+					cb()
+				end,
+			}
+			keymap_preview:configure(
+				fake,
+				{ command = "mmdc", scale = 2, snacks = true, inline_mermaid = true, viewer_keymap = "gV" },
+				root,
+				backend
+			)
+			keymap_preview:render(buf)
+
+			-- Act
+			keymap_preview:unmount(buf)
+			local mapped = vim.api.nvim_buf_call(buf, function()
+				return vim.fn.maparg("gV", "n", false, true)
+			end)
+
+			-- Assert
+			assert(vim.tbl_isempty(mapped))
+		end)
 	end)
 end)
