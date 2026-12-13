@@ -87,13 +87,15 @@ The plugin provides these commands:
 - `:MmdToImgAll` renders Mermaid files beneath the Git root or current directory.
 - `:MmdToImgAll path/to/diagrams` renders files beneath a selected directory.
 
-The directory scan skips Git metadata, `node_modules`, `target`, and `.cache`. Rendering runs in the background, one diagram at a time. Saving a file again queues a fresh render. Failed Mermaid commands leave the existing images in place.
+The directory scan skips Git metadata, `node_modules`, `target`, and `.cache`. Rendering runs in the background with bounded parallel workers (`max_concurrency`, default `3`). Saving a file again queues a fresh render. Failed Mermaid commands leave the existing images in place.
 
 ## Inline Mermaid blocks
 
-MmdToImg detects top-level fenced `mermaid` blocks and renders them with the same pipeline as `.mmd` files. Snacks is used only to display the finished PNG. The image visually replaces the block while the Markdown source stays intact. By default, previews appear automatically in normal mode, including when the cursor is inside a block. Enter Insert mode inside the block to edit its source; return to normal mode to restore the preview. Opening Markdown, editing a block, and changing the colorscheme refresh previews without a command. MmdToImg renders into its own cache; no `.mmd` files or image links are added to your document. This also works for Markdown outside a repository, such as Difflab plans.
+MmdToImg detects top-level fenced `mermaid` blocks and renders them with the same pipeline as `.mmd` files. Snacks is used only to display the finished PNG, and owned top-level Mermaid blocks bypass `Snacks.image.doc._img` so Snacks does not write duplicate `*-content.chart.mmd` files to its cache. The image visually replaces the block while the Markdown source stays intact. By default, previews appear automatically in normal mode, including when the cursor is inside a block. Enter Insert mode inside the block to edit its source; return to normal mode to restore the preview. Opening Markdown, scrolling, editing a block, external reloads (`FileChangedShellPost`, `FocusGained`, or `require("mmdtoimg").refresh()`), and changing the colorscheme or `background` refresh previews without a command. MmdToImg renders into its own cache; no `.mmd` files or image links are added to your document. This also works for Markdown outside a repository, such as Difflab plans.
 
-Inline rendering uses the same command, timeout, light/dark configurations, scale and Puppeteer configuration as standalone rendering. The cache includes the source and renderer configuration, so theme changes produce fresh images. Images fit the usable window area, allowing for number/sign columns and margins. Keep using `:MmdToImgAll directory` for committed diagrams and image links. Set `inline_mermaid = false` to use Snacks' original Mermaid rendering instead. A supported terminal is required. Inline fence detection does not require Treesitter. The plugin temporarily enables conceal in preview windows and restores the previous settings when editing or disabling previews.
+To stay responsive and avoid exhausting terminal or Snacks image storage on multi-diagram documents, inline previews window active placements to the visible viewport (plus a margin updated on `WinScrolled`), unmount off-screen blocks, diff placements per block so editing one diagram keeps sibling placements mounted, prioritize visible diagrams at the front of the parallel render queue, and render only the active `vim.o.background` PNG on demand (using tighter inline size limits via `inline_max_png_rgba` and `inline_max_png_dimension`). Failed inline renders show formatted `MmdToImgError` virtual lines without concealing the source.
+
+Inline rendering uses the same command, timeout, light/dark configurations, scale, and Puppeteer configuration as standalone rendering. The cache includes the source, renderer options, and size limits, so configuration or theme changes produce fresh images. Images fit the usable window area, allowing for number/sign columns and margins. Keep using `:MmdToImgAll directory` for committed diagrams and image links (which generate both PNGs and the adaptive SVG). Set `inline_mermaid = false` to use Snacks' original Mermaid rendering instead. A supported terminal is required. Inline fence detection does not require Treesitter. The plugin temporarily enables conceal in preview windows and restores the previous settings when editing or disabling previews.
 
 An optional `inline_source_visible(buf, first, last)` callback controls visibility for each block. The fence line numbers are one-based and inclusive. Return `true` to show source, `false` to show the preview, or `nil` to use the default behavior. This callback takes priority in every mode. An existing render-markdown bridge can therefore keep its per-buffer `render_modes` and `anti_conceal` settings in control, including normal-mode source visibility.
 
@@ -113,14 +115,20 @@ require("mmdtoimg").setup({
   inline_mermaid = true,
   theme = "default", -- or "nvim" to use the current editor colors
   scale = 2,
+  max_png_rgba = 12 * 1024 * 1024,
+  max_png_dimension = 2400,
+  inline_max_png_rgba = 4 * 1024 * 1024,
+  inline_max_png_dimension = 1600,
+  max_concurrency = 3,
   timeout = 120000,
   -- light_config = "/path/to/light.json",
   -- dark_config = "/path/to/dark.json",
   -- puppeteer_config = "/path/to/puppeteer.json",
+  -- inline_source_visible = function(buf, first, last) return nil end,
 })
 ```
 
-`scale` sets the PNG resolution multiplier. `timeout` limits each Mermaid command in milliseconds. The bundled theme files define the layout and colors. Custom theme files must produce the same layout in both themes. `puppeteer_config` passes a Puppeteer configuration file to the Mermaid CLI.
+`scale` sets the PNG resolution multiplier. `max_png_rgba` and `max_png_dimension` clamp exported PNG sizes for standalone renders, while `inline_max_png_rgba` and `inline_max_png_dimension` apply tighter terminal-safe limits to inline previews. `max_concurrency` sets the maximum number of parallel render jobs. `timeout` limits each Mermaid command in milliseconds. The bundled theme files define the layout and colors. Custom theme files must produce the same layout in both themes. `puppeteer_config` passes a Puppeteer configuration file to the Mermaid CLI.
 
 Set `theme = "nvim"` to derive diagram colors from Neovim's `Normal`, `Function`, `Comment`, `String`, `Type`, and `DiagnosticWarn` highlights. Linked highlights are supported. Missing colors use bundled defaults; a transparent `Normal` background uses an opaque bundled background. If `Normal` has no foreground or background, the complete bundled palette is used.
 
@@ -130,7 +138,7 @@ Inline previews regenerate automatically after colorscheme or background changes
 
 ## Development
 
-The implementation, themes, tests, documentation, and development tools live in `libs/MmdToImg`. The root `doc` symlink exposes `libs/MmdToImg/docs` to Neovim’s help system. Run `:helptags ALL` once after a manual installation, then open `:help mmdtoimg.txt`. Use Mise 2026.10.15 or later to install the locked tool dependencies. Install the tools and run the checks:
+The plugin lives in `libs/MmdToImg` (organized into `lua/mmdtoimg/{config.lua,init.lua,utils/,services/,ui/}`, `themes/`, `tests/`, and `docs/`), with embedded-Neovim TypeScript E2E journeys in `e2e/`. The root `doc` symlink exposes `libs/MmdToImg/docs` to Neovim’s help system. Run `:helptags ALL` once after a manual installation, then open `:help mmdtoimg.txt`. Use Mise 2026.10.15 or later to install the locked tool dependencies. Install the tools and run the checks:
 
 ```sh
 mise trust
@@ -139,9 +147,14 @@ mise run //libs/MmdToImg:install
 mise run //libs/MmdToImg:build
 mise run //libs/MmdToImg:lint
 mise run //libs/MmdToImg:test
+mise run e2e:install
+mise run e2e:typecheck
+mise run e2e:test
 ```
 
-The tests cover real flowchart and sequence rendering, theme fallbacks, directory exclusions, rendering on save, automatic inline previews, SVG references, source snapshots, and output rollback. Premise runs the checks using the tool versions declared in `mise.toml`. The plugin installs from Git and requires no uploaded release artifacts.
+To test a local checkout in your own Neovim configuration without editing your plugin spec manually, run `mise run install:local` (and `mise run install:latest` to switch back to the remote release).
+
+The Lua BDD and E2E test suites cover real flowchart and sequence rendering, theme fallbacks, directory exclusions, rendering on save, viewport-windowed inline previews, per-block Insert diffing, parallel priority rendering, external reloads, Snacks cache bypass, inline error recovery, scroll guards, SVG references, and atomic output rollback. Premise runs the checks using the tool versions declared in `mise.toml`. The plugin installs from Git and requires no uploaded release artifacts.
 
 ## License
 
