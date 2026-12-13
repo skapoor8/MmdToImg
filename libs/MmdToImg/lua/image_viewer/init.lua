@@ -2,6 +2,7 @@
 local Cropper = require("image_viewer.cropper")
 local InlineCanvas = require("image_viewer.inline_canvas")
 local ModalViewer = require("image_viewer.modal_viewer")
+local RgbaBuffer = require("image_viewer.rgba_buffer")
 local Viewport = require("image_viewer.viewport")
 
 local M = {}
@@ -9,6 +10,7 @@ M.__index = M
 
 M.Viewport = Viewport
 M.Cropper = Cropper
+M.RgbaBuffer = RgbaBuffer
 M.InlineCanvas = InlineCanvas
 M.ModalViewer = ModalViewer
 

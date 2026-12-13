@@ -79,4 +79,50 @@ function M.publish(temp, base)
 	end
 end
 
+-- Keep a cache directory bounded to the newest `max_pngs` rendered PNGs and clean stale .mmd sources.
+function M.prune_cache(dir, max_pngs)
+	if type(dir) ~= "string" or dir == "" or type(max_pngs) ~= "number" or max_pngs < 1 then
+		return 0
+	end
+	local handle = uv.fs_scandir(dir)
+	if not handle then
+		return 0
+	end
+	local pngs = {}
+	while true do
+		local name, kind = uv.fs_scandir_next(handle)
+		if not name then
+			break
+		end
+		if kind == "file" and name:match("%.png$") then
+			local full = dir .. "/" .. name
+			local st = uv.fs_stat(full)
+			pngs[#pngs + 1] = {
+				path = full,
+				base = full:gsub("%.[^%.]+%.png$", ""),
+				mtime = st and st.mtime and (st.mtime.sec * 1e9 + (st.mtime.nsec or 0)) or 0,
+			}
+		end
+	end
+	if #pngs <= max_pngs then
+		return 0
+	end
+	table.sort(pngs, function(a, b)
+		return a.mtime > b.mtime
+	end)
+	local kept_bases = {}
+	for i = 1, max_pngs do
+		kept_bases[pngs[i].base] = true
+	end
+	local removed = 0
+	for i = max_pngs + 1, #pngs do
+		pcall(vim.fn.delete, pngs[i].path)
+		removed = removed + 1
+		if not kept_bases[pngs[i].base] then
+			pcall(vim.fn.delete, pngs[i].base .. ".mmd")
+		end
+	end
+	return removed
+end
+
 return M

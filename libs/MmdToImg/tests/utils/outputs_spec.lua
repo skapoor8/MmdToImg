@@ -140,4 +140,27 @@ bdd.describe("Given atomic output publication", function()
 			end
 		end
 	)
+
+	bdd.it("when prune_cache exceeds max_pngs, then oldest PNGs and their stale .mmd files are deleted", function()
+		-- Arrange
+		local cache = temp .. "/cache"
+		vim.fn.mkdir(cache, "p")
+		for i = 1, 4 do
+			local p = cache .. "/item" .. i .. ".dark.png"
+			local m = cache .. "/item" .. i .. ".mmd"
+			helpers.write_bytes(p, helpers.MINIMAL_PNG)
+			helpers.write_bytes(m, "graph LR; A-->B")
+			uv.fs_utime(p, 1000 + i * 10, 1000 + i * 10)
+		end
+
+		-- Act
+		local removed = outputs.prune_cache(cache, 2)
+
+		-- Assert
+		assert(removed == 2)
+		assert(uv.fs_stat(cache .. "/item1.dark.png") == nil and uv.fs_stat(cache .. "/item1.mmd") == nil)
+		assert(uv.fs_stat(cache .. "/item2.dark.png") == nil and uv.fs_stat(cache .. "/item2.mmd") == nil)
+		assert(uv.fs_stat(cache .. "/item3.dark.png") ~= nil and uv.fs_stat(cache .. "/item3.mmd") ~= nil)
+		assert(uv.fs_stat(cache .. "/item4.dark.png") ~= nil and uv.fs_stat(cache .. "/item4.mmd") ~= nil)
+	end)
 end)

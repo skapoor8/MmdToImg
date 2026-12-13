@@ -1,5 +1,6 @@
 -- Interactive zoom and pan floating modal subcomponent for image_viewer.
 local Cropper = require("image_viewer.cropper")
+local RgbaBuffer = require("image_viewer.rgba_buffer")
 local Viewport = require("image_viewer.viewport")
 
 local M = {}
@@ -26,10 +27,30 @@ local POSITIONS = setmetatable({}, {
 	end,
 })
 
-local FOOTER_HINT = " [+/-] zoom  [hjkl/arrows] pan  [HJKL] fast pan  [0/f] fit  [1] 100%  [q/Esc] close "
+local FOOTER_HINT = " [+/-] zoom  [hjkl/arrows] pan  [HJKL] fast pan  [0/f] fit  [q/Esc] close "
 local next_modal_id = 0
 local next_placement_id = 9000
 local next_local_img_id = 50000
+
+local function sync_modal_highlights()
+	local normal = vim.api.nvim_get_hl(0, { name = "Normal", link = false, create = false })
+	local border = vim.api.nvim_get_hl(0, { name = "FloatBorder", link = false, create = false })
+	local title = vim.api.nvim_get_hl(0, { name = "FloatTitle", link = false, create = false })
+	local comment = vim.api.nvim_get_hl(0, { name = "Comment", link = false, create = false })
+	local accent_fg = title.fg or border.fg or comment.fg or normal.fg
+	vim.api.nvim_set_hl(0, "ImageViewerModalBorder", { fg = accent_fg, bg = normal.bg })
+	vim.api.nvim_set_hl(0, "ImageViewerModalTitle", { fg = accent_fg, bg = normal.bg, bold = title.bold })
+	vim.api.nvim_set_hl(0, "ImageViewerModalFooter", { fg = accent_fg, bg = normal.bg })
+end
+
+local MODAL_WINHIGHLIGHT = table.concat({
+	"Normal:Normal",
+	"NormalNC:Normal",
+	"NormalFloat:Normal",
+	"FloatBorder:ImageViewerModalBorder",
+	"FloatTitle:ImageViewerModalTitle",
+	"FloatFooter:ImageViewerModalFooter",
+}, ",")
 
 local function float_geometry()
 	local cols = math.max(20, vim.o.columns or 80)
@@ -77,7 +98,15 @@ local function set_status_lines(buf, status_lines)
 	vim.bo[buf].modifiable = false
 end
 
-local function render_placeholder_grid(buf, img_id, pid, rect, view_cols, view_rows)
+local function lock_modal_view(win)
+	if win and vim.api.nvim_win_is_valid(win) then
+		pcall(vim.api.nvim_win_call, win, function()
+			vim.fn.winrestview({ topline = 1, lnum = 1, col = 0, leftcol = 0 })
+		end)
+	end
+end
+
+local function render_placeholder_grid(buf, win, img_id, pid, rect, view_cols, view_rows)
 	if not vim.api.nvim_buf_is_valid(buf) then
 		return
 	end
@@ -112,13 +141,12 @@ local function render_placeholder_grid(buf, img_id, pid, rect, view_cols, view_r
 			strict = false,
 		})
 	end
+	lock_modal_view(win)
 end
 
-local function release_kitty_image(active)
-	local terminal = active.backend and active.backend.terminal or nil
-	if active.kitty_img and active.kitty_pid then
-		local img = active.kitty_img
-		local pid = active.kitty_pid
+local function release_kitty_pair(backend, img, pid)
+	local terminal = backend and backend.terminal or nil
+	if img and pid then
 		if terminal and type(terminal.request) == "function" then
 			terminal.request({ a = "d", d = "i", i = img.id, p = pid })
 		end
@@ -132,9 +160,35 @@ local function release_kitty_image(active)
 			img.sent = false
 		end
 	end
+end
+
+local function release_kitty_image(active)
+	release_kitty_pair(active.backend, active.kitty_img, active.kitty_pid)
 	active.kitty_img = nil
 	active.kitty_pid = nil
 	active.kitty_grid_key = nil
+end
+
+local function track_temp_file(active, path)
+	active.temp_ring = active.temp_ring or {}
+	active.temp_ring[#active.temp_ring + 1] = path
+	while #active.temp_ring > 2 do
+		local oldest = table.remove(active.temp_ring, 1)
+		if oldest and oldest ~= path then
+			pcall(vim.fn.delete, oldest)
+		end
+	end
+end
+
+local function cleanup_temp_files(active)
+	for _, path in ipairs(active.temp_ring or {}) do
+		pcall(vim.fn.delete, path)
+	end
+	active.temp_ring = {}
+	if active.magick_file then
+		pcall(vim.fn.delete, active.magick_file)
+		active.magick_file = nil
+	end
 end
 
 local function acquire_kitty_image(active, png_path)
@@ -142,23 +196,6 @@ local function acquire_kitty_image(active, png_path)
 	local terminal = backend and backend.terminal or nil
 	next_placement_id = next_placement_id + 1
 	local pid = next_placement_id
-
-	if backend and backend.image and type(backend.image.new) == "function" then
-		local img = backend.image.new(png_path)
-		img.placements = img.placements or {}
-		local proxy = { id = pid, img = img, update = function() end }
-		img.placements[pid] = proxy
-		if not img.sent then
-			if type(img.send) == "function" then
-				img:send()
-			elseif terminal and type(terminal.request) == "function" then
-				img.sent = true
-				terminal.request({ t = "f", i = img.id, f = 100, data = vim.base64.encode(png_path) })
-			end
-		end
-		return img, pid
-	end
-
 	next_local_img_id = next_local_img_id + 1
 	local img = {
 		id = next_local_img_id,
@@ -207,7 +244,15 @@ function M:_update_chrome(active)
 	local status = active.vp and self.viewport.status(active.vp) or nil
 	local suffix
 	if status then
-		suffix = string.format(" (%d%%)", status.zoom_pct)
+		local pan_hint = ""
+		if status.can_pan_x and status.can_pan_y then
+			pan_hint = " [←→ ↑↓]"
+		elseif status.can_pan_x then
+			pan_hint = " [←→]"
+		elseif status.can_pan_y then
+			pan_hint = " [↑↓]"
+		end
+		suffix = string.format(" (%d%%)%s", status.zoom_pct, pan_hint)
 		if active.loading_hires then
 			suffix = suffix .. " [loading hi-res...]"
 		end
@@ -228,6 +273,89 @@ function M:_update_chrome(active)
 	})
 end
 
+function M:_display_kitty_full(active, png_path, rect)
+	local prev_img, prev_pid = active.kitty_img, active.kitty_pid
+	local replaced = false
+	if not active.kitty_img or active.kitty_img.src ~= png_path then
+		active.kitty_img, active.kitty_pid = acquire_kitty_image(active, png_path)
+		replaced = true
+	end
+	local terminal = active.backend and active.backend.terminal or nil
+	local req = self.cropper.kitty_put_request(active.kitty_img.id, active.kitty_pid, rect.dst_cols, rect.dst_rows)
+	active.last_kitty_request = req
+	if terminal and type(terminal.request) == "function" then
+		terminal.request(req)
+	end
+	local grid_key = string.format(
+		"%s:%s:%d:%d:%d:%d",
+		tostring(active.kitty_img.id),
+		tostring(active.kitty_pid),
+		rect.dst_cols,
+		rect.dst_rows,
+		active.view_cols,
+		active.view_rows
+	)
+	if active.kitty_grid_key ~= grid_key then
+		active.kitty_grid_key = grid_key
+		render_placeholder_grid(
+			active.buf,
+			active.win,
+			active.kitty_img.id,
+			active.kitty_pid,
+			rect,
+			active.view_cols,
+			active.view_rows
+		)
+	end
+	if replaced and prev_img and prev_pid then
+		release_kitty_pair(active.backend, prev_img, prev_pid)
+	end
+end
+
+function M:_display_kitty_rgba(active, rect)
+	local opts = self:_options()
+	local cache_dir = opts.cache_dir or (vim.fn.stdpath("cache") .. "/image_viewer")
+	vim.fn.mkdir(cache_dir, "p")
+	active.magick_seq = active.magick_seq + 1
+	local out_rgba = cache_dir .. "/crop-" .. tostring(active.id) .. "-" .. tostring(active.magick_seq) .. ".rgba"
+	local out_w, out_h, crop_err = RgbaBuffer.crop_to_file(active.rgba_buf, rect, out_rgba, 1400)
+	if not out_w or not out_h then
+		active.footer_error = tostring(crop_err)
+		self:_update_chrome(active)
+		return false
+	end
+	local prev_img, prev_pid = active.kitty_img, active.kitty_pid
+	next_local_img_id = next_local_img_id + 1
+	next_placement_id = next_placement_id + 1
+	local img = {
+		id = next_local_img_id,
+		src = out_rgba,
+		sent = true,
+		placements = {},
+	}
+	local pid = next_placement_id
+	img.placements[pid] = true
+	active.kitty_img = img
+	active.kitty_pid = pid
+	active.magick_file = out_rgba
+	active.last_rgba_size = { w = out_w, h = out_h }
+	track_temp_file(active, out_rgba)
+
+	local terminal = active.backend and active.backend.terminal or nil
+	local req = self.cropper.kitty_put_request(img.id, pid, rect.dst_cols, rect.dst_rows)
+	active.last_kitty_request = req
+	if terminal and type(terminal.request) == "function" then
+		terminal.request(self.cropper.kitty_rgba_transmit(img.id, out_rgba, out_w, out_h))
+		terminal.request(req)
+	end
+	active.kitty_grid_key = nil
+	render_placeholder_grid(active.buf, active.win, img.id, pid, rect, active.view_cols, active.view_rows)
+	if prev_img and prev_pid then
+		release_kitty_pair(active.backend, prev_img, prev_pid)
+	end
+	return true
+end
+
 function M:_render_magick(active, rect)
 	if active.magick_running then
 		active.magick_pending = true
@@ -238,17 +366,31 @@ function M:_render_magick(active, rect)
 	vim.fn.mkdir(cache_dir, "p")
 	active.magick_seq = active.magick_seq + 1
 	local out_png = cache_dir .. "/crop-" .. tostring(active.id) .. "-" .. tostring(active.magick_seq) .. ".png"
-	local target_px_w = math.max(1, math.floor(rect.dst_cols * active.cell_w + 0.5))
-	local target_px_h = math.max(1, math.floor(rect.dst_rows * active.cell_h + 0.5))
-	local args = self.cropper.magick_args(active.png_path, out_png, rect, active.bg_hex, target_px_w, target_px_h)
+	local args
+	if active.use_placeholders then
+		-- Fast crop without CPU resize: terminal GPU scales cropped PNG cleanly to dst_cols x dst_rows.
+		args = self.cropper.magick_args(active.png_path, out_png, rect)
+	else
+		local target_px_w = math.max(1, math.floor(rect.dst_cols * active.cell_w + 0.5))
+		local target_px_h = math.max(1, math.floor(rect.dst_rows * active.cell_h + 0.5))
+		args = self.cropper.magick_args(active.png_path, out_png, rect, active.bg_hex, target_px_w, target_px_h)
+	end
 	local system = self.deps.system or vim.system
 	active.magick_running = true
+	local crop_rect_snapshot = vim.deepcopy(rect)
+	local run_gen = active.render_generation
 
 	local function on_done(result)
 		vim.schedule(function()
 			active.magick_running = false
-			if active.closed then
+			if active.closed or active.render_generation ~= run_gen then
 				pcall(vim.fn.delete, out_png)
+				if not active.closed and active.magick_pending then
+					active.magick_pending = false
+					if active.vp then
+						self:_render_active(active)
+					end
+				end
 				return
 			end
 			if not result or result.code ~= 0 then
@@ -259,27 +401,35 @@ function M:_render_magick(active, rect)
 			else
 				active.footer_error = nil
 				local previous_file = active.magick_file
-				close_placement(active.magick_placement)
-				active.magick_placement = nil
+				if active.use_placeholders then
+					self:_display_kitty_full(active, out_png, crop_rect_snapshot, true)
+				else
+					close_placement(active.magick_placement)
+					active.magick_placement = nil
+					if
+						active.backend
+						and active.backend.placement
+						and type(active.backend.placement.new) == "function"
+					then
+						set_blank_lines(active.buf, active.view_rows)
+						active.magick_placement = active.backend.placement.new(active.buf, out_png, {
+							pos = { 1, 0 },
+							inline = false,
+							max_width = active.view_cols,
+							max_height = active.view_rows,
+						})
+					end
+				end
 				if previous_file and previous_file ~= out_png then
 					pcall(vim.fn.delete, previous_file)
 				end
 				active.magick_file = out_png
-				if active.backend and active.backend.placement and type(active.backend.placement.new) == "function" then
-					set_blank_lines(active.buf, active.view_rows)
-					active.magick_placement = active.backend.placement.new(active.buf, out_png, {
-						pos = { 1, 0 },
-						inline = false,
-						max_width = active.view_cols,
-						max_height = active.view_rows,
-					})
-				end
 				self:_update_chrome(active)
 			end
 			if active.magick_pending then
 				active.magick_pending = false
 				if active.vp then
-					self:_render_magick(active, self.viewport.crop_rect(active.vp))
+					self:_render_active(active)
 				end
 			end
 		end)
@@ -295,6 +445,7 @@ function M:_render_active(active)
 	if not active or active.closed or not active.vp or not active.png_path then
 		return
 	end
+	active.render_generation = (active.render_generation or 0) + 1
 	local rect = self.viewport.crop_rect(active.vp)
 	active.last_rect = rect
 	self:_update_chrome(active)
@@ -302,7 +453,7 @@ function M:_render_active(active)
 	if active.crop_backend == "kitty" then
 		if not active.kitty_img or active.kitty_img.src ~= active.png_path then
 			release_kitty_image(active)
-			active.kitty_img, active.kitty_pid = acquire_kitty_image(active, active.png_path)
+			active.kitty_img, active.kitty_pid = acquire_kitty_image(active, active.png_path, false)
 		end
 		local terminal = active.backend and active.backend.terminal or nil
 		local req = self.cropper.kitty_request(active.kitty_img.id, active.kitty_pid, rect)
@@ -323,6 +474,7 @@ function M:_render_active(active)
 			active.kitty_grid_key = grid_key
 			render_placeholder_grid(
 				active.buf,
+				active.win,
 				active.kitty_img.id,
 				active.kitty_pid,
 				rect,
@@ -331,7 +483,26 @@ function M:_render_active(active)
 			)
 		end
 	else
-		self:_render_magick(active, rect)
+		local is_full_fit = rect.x == 0 and rect.y == 0 and rect.w == active.vp.img_w and rect.h == active.vp.img_h
+		if active.use_placeholders and active.rgba_buf and active.rgba_src == active.png_path then
+			-- Sub-millisecond in-memory FFI RGBA crop + Kitty f=32 U=1 display for all zoom levels
+			-- (including 100% fit), keeping every transmitted frame bounded so large PNGs never drop.
+			self:_display_kitty_rgba(active, rect)
+		elseif active.use_placeholders and active.rgba_decoding then
+			-- One-time background RGBA decode is in flight. If nothing is displayed yet and the
+			-- source PNG is compact (<= 8 MiB RGBA), show it immediately until RGBA decode finishes.
+			local rgba_bytes = active.vp.img_w * active.vp.img_h * 4
+			if is_full_fit and not active.kitty_img and rgba_bytes <= 8 * 1024 * 1024 then
+				self:_display_kitty_full(active, active.png_path, rect)
+			end
+			return
+		elseif is_full_fit and active.use_placeholders then
+			-- Fallback when RGBA cache is disabled/unavailable: display source PNG directly at fit zoom.
+			self:_display_kitty_full(active, active.png_path, rect)
+			cleanup_temp_files(active)
+		else
+			self:_render_magick(active, rect)
+		end
 	end
 end
 
@@ -347,12 +518,41 @@ function M:set_image(png_path)
 	local opts = self:_options()
 	active.png_path = png_path
 	active.footer_error = nil
+	active.rgba_buf = nil
+	active.rgba_src = nil
+	active.rgba_decoding = false
 	if active.vp then
 		active.vp = self.viewport.set_image_size(active.vp, img_w, img_h)
 	else
 		active.vp = self.viewport.new(img_w, img_h, active.view_cols, active.view_rows, active.cell_w, active.cell_h, {
 			max_zoom = opts.max_zoom or 8,
 		})
+	end
+	if
+		active.crop_backend == "magick"
+		and active.use_placeholders
+		and not active.is_remote
+		and not self.deps.disable_rgba_cache
+		and RgbaBuffer.available()
+	then
+		local cache_dir = opts.cache_dir or (vim.fn.stdpath("cache") .. "/image_viewer")
+		active.rgba_decoding = true
+		RgbaBuffer.decode_async(png_path, img_w, img_h, cache_dir, self.deps.system, function(err, buf_obj)
+			if active.closed or active.png_path ~= png_path then
+				return
+			end
+			active.rgba_decoding = false
+			if not err and buf_obj then
+				active.rgba_buf = buf_obj
+				active.rgba_src = png_path
+				if active.vp then
+					self:_render_active(active)
+				end
+			elseif active.vp then
+				-- Fall back to full PNG / per-crop magick if one-time RGBA decode failed.
+				self:_render_active(active)
+			end
+		end)
 	end
 	self:_render_active(active)
 	return true
@@ -361,7 +561,7 @@ end
 function M:_bind_keys(active)
 	local buf = active.buf
 	local function map(lhs, fn, desc)
-		vim.keymap.set("n", lhs, fn, { buffer = buf, silent = true, nowait = true, desc = desc })
+		vim.keymap.set({ "n", "x" }, lhs, fn, { buffer = buf, silent = true, nowait = true, desc = desc })
 	end
 	map("+", function()
 		active.handle:zoom_in()
@@ -379,28 +579,28 @@ function M:_bind_keys(active)
 		active.handle:zoom_out()
 	end, "ImageViewer: zoom out")
 	map("h", function()
-		active.handle:pan(-0.15, 0)
+		active.handle:pan(-0.06, 0)
 	end, "ImageViewer: pan left")
 	map("<Left>", function()
-		active.handle:pan(-0.15, 0)
+		active.handle:pan(-0.06, 0)
 	end, "ImageViewer: pan left")
 	map("l", function()
-		active.handle:pan(0.15, 0)
+		active.handle:pan(0.06, 0)
 	end, "ImageViewer: pan right")
 	map("<Right>", function()
-		active.handle:pan(0.15, 0)
+		active.handle:pan(0.06, 0)
 	end, "ImageViewer: pan right")
 	map("k", function()
-		active.handle:pan(0, -0.15)
+		active.handle:pan(0, -0.06)
 	end, "ImageViewer: pan up")
 	map("<Up>", function()
-		active.handle:pan(0, -0.15)
+		active.handle:pan(0, -0.06)
 	end, "ImageViewer: pan up")
 	map("j", function()
-		active.handle:pan(0, 0.15)
+		active.handle:pan(0, 0.06)
 	end, "ImageViewer: pan down")
 	map("<Down>", function()
-		active.handle:pan(0, 0.15)
+		active.handle:pan(0, 0.06)
 	end, "ImageViewer: pan down")
 	map("H", function()
 		active.handle:pan(-0.4, 0)
@@ -420,15 +620,28 @@ function M:_bind_keys(active)
 	map("f", function()
 		active.handle:reset()
 	end, "ImageViewer: fit to window")
-	map("1", function()
-		active.handle:actual()
-	end, "ImageViewer: actual 1:1 pixel scale")
 	map("q", function()
 		active.handle:close()
 	end, "ImageViewer: close")
 	map("<Esc>", function()
 		active.handle:close()
 	end, "ImageViewer: close")
+	for _, lhs in ipairs({
+		"<ScrollWheelUp>",
+		"<ScrollWheelDown>",
+		"<ScrollWheelLeft>",
+		"<ScrollWheelRight>",
+		"<C-d>",
+		"<C-u>",
+		"<C-f>",
+		"<C-b>",
+		"<C-e>",
+		"<C-y>",
+		"gg",
+		"G",
+	}) do
+		vim.keymap.set({ "n", "x" }, lhs, "<Nop>", { buffer = buf, silent = true, nowait = true })
+	end
 end
 
 function M:_resize_active(active)
@@ -473,10 +686,9 @@ function M:close()
 	release_kitty_image(active)
 	close_placement(active.magick_placement)
 	active.magick_placement = nil
-	if active.magick_file then
-		pcall(vim.fn.delete, active.magick_file)
-		active.magick_file = nil
-	end
+	active.rgba_buf = nil
+	cleanup_temp_files(active)
+	collectgarbage("step", 200)
 	if active.snacks_win and type(active.snacks_win.close) == "function" then
 		pcall(function()
 			active.snacks_win:close()
@@ -499,6 +711,8 @@ function M:open(spec)
 	local backend = self:_backend(spec)
 	local terminal = backend and backend.terminal or nil
 	local terminal_env = terminal and type(terminal.env) == "function" and terminal.env() or {}
+	local use_placeholders = terminal_env.placeholders == true
+	local is_remote = terminal_env.remote == true
 	local crop_backend = self.cropper.resolve_backend(spec.crop_backend or opts.crop_backend or "auto", terminal_env)
 	local cell_w, cell_h = self.cropper.terminal_cell_size(terminal)
 
@@ -508,6 +722,7 @@ function M:open(spec)
 	vim.bo[buf].swapfile = false
 	vim.bo[buf].modifiable = false
 
+	sync_modal_highlights()
 	local width, height, row, col = float_geometry()
 	local initial_title = string.format(" Image Viewer: %s ", spec.label or "Diagram")
 	local snacks_win_ctor = type(self.deps.get_win) == "function" and self.deps.get_win() or nil
@@ -518,6 +733,7 @@ function M:open(spec)
 		local ok, created = pcall(snacks_win_ctor, {
 			buf = buf,
 			enter = true,
+			backdrop = false,
 			width = width,
 			height = height,
 			border = "rounded",
@@ -532,6 +748,10 @@ function M:open(spec)
 				signcolumn = "no",
 				cursorline = false,
 				foldcolumn = "0",
+				scrolloff = 0,
+				sidescrolloff = 0,
+				fillchars = "eob: ",
+				winhighlight = MODAL_WINHIGHLIGHT,
 			},
 		})
 		if ok and created and created.win and vim.api.nvim_win_is_valid(created.win) then
@@ -561,6 +781,10 @@ function M:open(spec)
 		vim.wo[win].cursorline = false
 		vim.wo[win].foldcolumn = "0"
 	end
+	vim.wo[win].scrolloff = 0
+	vim.wo[win].sidescrolloff = 0
+	vim.wo[win].fillchars = "eob: "
+	vim.wo[win].winhighlight = MODAL_WINHIGHLIGHT
 
 	local augroup = vim.api.nvim_create_augroup("ImageViewerModal" .. tostring(id), { clear = true })
 	local active = {
@@ -570,7 +794,13 @@ function M:open(spec)
 		snacks_win = snacks_win,
 		augroup = augroup,
 		backend = backend,
+		use_placeholders = use_placeholders,
+		is_remote = is_remote,
 		crop_backend = crop_backend,
+		rgba_buf = nil,
+		rgba_src = nil,
+		rgba_decoding = false,
+		temp_ring = {},
 		cell_w = cell_w,
 		cell_h = cell_h,
 		view_cols = vim.api.nvim_win_get_width(win),
@@ -603,13 +833,13 @@ function M:open(spec)
 	}
 	function handle:zoom_in()
 		if not active.closed and active.vp then
-			active.vp = modal_ref.viewport.zoom_by(active.vp, 1.25)
+			active.vp = modal_ref.viewport.zoom_by(active.vp, 1.35)
 			modal_ref:_render_active(active)
 		end
 	end
 	function handle:zoom_out()
 		if not active.closed and active.vp then
-			active.vp = modal_ref.viewport.zoom_by(active.vp, 0.8)
+			active.vp = modal_ref.viewport.zoom_by(active.vp, 1 / 1.35)
 			modal_ref:_render_active(active)
 		end
 	end
@@ -654,9 +884,24 @@ function M:open(spec)
 			self:_resize_active(active)
 		end,
 	})
+	vim.api.nvim_create_autocmd("WinScrolled", {
+		group = augroup,
+		pattern = tostring(win),
+		callback = function()
+			if not active.closed then
+				lock_modal_view(win)
+			end
+		end,
+	})
 	vim.api.nvim_create_autocmd("WinClosed", {
 		group = augroup,
 		pattern = tostring(win),
+		callback = function()
+			self:close()
+		end,
+	})
+	vim.api.nvim_create_autocmd("VimLeavePre", {
+		group = augroup,
 		callback = function()
 			self:close()
 		end,

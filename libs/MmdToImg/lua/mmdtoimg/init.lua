@@ -138,6 +138,8 @@ function M.render_all(dir, callback)
 	render_service:render_all(dir, callback)
 end
 
+local VIEWER_CACHE_MAX_PNGS = 30
+
 local function build_viewer_hires_loader(resolved, snapshot, theme)
 	if resolved.kind ~= "fence" and not resolved.mmd_path then
 		return nil
@@ -156,7 +158,7 @@ local function build_viewer_hires_loader(resolved, snapshot, theme)
 	local viewer_snapshot = vim.deepcopy(snapshot)
 	viewer_snapshot.max_png_rgba = options.viewer_max_png_rgba or Config.defaults.viewer_max_png_rgba
 	viewer_snapshot.max_png_dimension = options.viewer_max_png_dimension or Config.defaults.viewer_max_png_dimension
-	viewer_snapshot.target_pixel_width = nil
+	viewer_snapshot.target_pixel_width = viewer_snapshot.max_png_dimension
 
 	local dir = vim.fn.stdpath("cache") .. "/mmdtoimg/viewer"
 	local key = Theme.key(content, viewer_snapshot)
@@ -180,6 +182,7 @@ local function build_viewer_hires_loader(resolved, snapshot, theme)
 				on_ready(Fence.format_error(err), nil)
 				return
 			end
+			Outputs.prune_cache(dir, VIEWER_CACHE_MAX_PNGS)
 			on_ready(nil, hires_png)
 		end, viewer_snapshot, { variant = theme, priority = true })
 	end

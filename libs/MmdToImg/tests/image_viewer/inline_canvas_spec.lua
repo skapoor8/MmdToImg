@@ -100,6 +100,38 @@ bdd.describe("Given InlineCanvas on a Markdown buffer", function()
 				assert(height <= expected_max, "Height exceeded 75% cap: " .. tostring(height))
 				assert(placement.opts.max_height == height)
 			end)
+
+			bdd.it("then placement upscales narrow Retina PNGs to full usable buffer width", function()
+				-- Arrange: 1568x294 PNG on Retina 18x36 cells would be only 87 cols under Snacks util.fit()
+				local temp_png = vim.fn.tempname() .. ".png"
+				helpers.write_bytes(temp_png, helpers.make_png(1568, 294))
+				local retina_backend = helpers.fake_snacks_backend({ cell_width = 18, cell_height = 36 })
+				local orig_new = retina_backend.placement.new
+				retina_backend.placement.new = function(b, src, cfg)
+					local p = orig_new(b, src, cfg)
+					p.state = function()
+						return { hidden = false, loc = { 4, 0, width = 87, height = 8 }, wins = { 1 } }
+					end
+					return p
+				end
+
+				-- Act
+				local p = canvas:mount_block(buf, {
+					id = "retina-3:6",
+					first = 3,
+					last = 6,
+					lines = lines,
+					png_path = temp_png,
+					backend = retina_backend,
+					max_height_ratio = 0.75,
+				})
+				local st = p:state()
+				vim.fn.delete(temp_png)
+
+				-- Assert: fills full 154 usable columns proportionally instead of staying at 87 cols
+				assert(st.loc.width == 154, "Expected full 154-col width on Retina, got " .. tostring(st.loc.width))
+				assert(st.loc.height <= math.floor(wininfo.height * 0.75))
+			end)
 		end)
 
 		bdd.describe("When a source line exceeds window width", function()

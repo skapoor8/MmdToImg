@@ -382,10 +382,15 @@ export async function captureViewportScreenshot(
     local buf = vim.api.nvim_get_current_buf()
     local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
     local concealed = {}
-    local fence_ns = vim.api.nvim_get_namespaces()["mmdtoimg.fences"]
-    if fence_ns then
-      for _, m in ipairs(vim.api.nvim_buf_get_extmarks(buf, fence_ns, 0, -1, {})) do
-        concealed[#concealed + 1] = m[2] + 1
+    for _, ns_name in ipairs({ "mmdtoimg.fences", "mmdtoimg.fences.body" }) do
+      local ns = vim.api.nvim_get_namespaces()[ns_name]
+      if ns then
+        for _, m in ipairs(vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, { details = true })) do
+          local stop_row = (m[4] and m[4].end_row) or m[2]
+          for r = m[2], stop_row do
+            concealed[#concealed + 1] = r + 1
+          end
+        end
       end
     end
     local errors = {}
@@ -590,10 +595,15 @@ export async function captureBufferSnapshot(
     local buf = vim.api.nvim_get_current_buf()
     local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
     local concealed = {}
-    local fence_ns = vim.api.nvim_get_namespaces()["mmdtoimg.fences"]
-    if fence_ns then
-      for _, m in ipairs(vim.api.nvim_buf_get_extmarks(buf, fence_ns, 0, -1, {})) do
-        concealed[#concealed + 1] = m[2] + 1
+    for _, ns_name in ipairs({ "mmdtoimg.fences", "mmdtoimg.fences.body" }) do
+      local ns = vim.api.nvim_get_namespaces()[ns_name]
+      if ns then
+        for _, m in ipairs(vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, { details = true })) do
+          local stop_row = (m[4] and m[4].end_row) or m[2]
+          for r = m[2], stop_row do
+            concealed[#concealed + 1] = r + 1
+          end
+        end
       end
     end
     local errors = {}

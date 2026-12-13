@@ -1,5 +1,6 @@
 -- Generic buffer-scoped inline image canvas subcomponent with full-width bounds and wrap-safe concealment.
 local Cropper = require("image_viewer.cropper")
+local Viewport = require("image_viewer.viewport")
 
 local M = {}
 M.__index = M
@@ -118,6 +119,7 @@ function M.new(deps)
 	self.ns = vim.api.nvim_create_namespace(ns_name)
 	self.body_ns = vim.api.nvim_create_namespace(ns_name .. ".body")
 	self.cropper = deps.cropper or Cropper
+	self.viewport = deps.viewport or Viewport
 	self.buffers = {}
 	return self
 end
@@ -153,7 +155,9 @@ function M:target_pixel_width(buf, backend)
 	local resolved = backend or (type(self.deps.get_backend) == "function" and self.deps.get_backend() or nil)
 	local terminal = type(resolved) == "table" and resolved.terminal or nil
 	local cell_w = self.cropper.terminal_cell_size(terminal)
-	return math.max(1, math.floor(cols * cell_w + 0.5))
+	-- Account for 2x HiDPI terminals when TIOCGWINSZ falls back to default 9px cell width.
+	local effective_cell_w = cell_w <= 10 and (cell_w * 2) or cell_w
+	return math.max(1, math.floor(cols * effective_cell_w + 0.5))
 end
 
 function M:_remove_entry(buf, state, id)
@@ -222,15 +226,37 @@ function M:mount_block(buf, spec)
 	local backend = spec.backend or (type(self.deps.get_backend) == "function" and self.deps.get_backend() or nil)
 	assert(backend and backend.placement and backend.placement.new, "InlineCanvas requires a Snacks placement backend")
 
+	local fitted = nil
+	local img_w, img_h = self.cropper.read_png_dimensions(spec.png_path)
+	if img_w and img_h then
+		local cell_w, cell_h = self.cropper.terminal_cell_size(backend.terminal)
+		fitted = self.viewport.fit_inline(img_w, img_h, width, height, cell_w, cell_h)
+	end
+
 	local placement = backend.placement.new(buf, spec.png_path, {
 		pos = { anchor_row, 0 },
 		range = range,
 		inline = true,
 		conceal = true,
 		type = spec.type or "chart",
+		width = fitted and fitted.cols or nil,
+		height = fitted and fitted.rows or nil,
 		max_width = width,
 		max_height = height,
 	})
+	-- Bypass Snacks.image.util.fit()'s refusal to upscale below raw pixel/cell width so inline diagrams
+	-- genuinely fill the usable buffer width up to max_height_ratio on Retina displays.
+	if fitted and type(placement.state) == "function" then
+		local orig_state = placement.state
+		placement.state = function(p)
+			local st = orig_state(p)
+			if st and st.loc then
+				st.loc.width = fitted.cols
+				st.loc.height = fitted.rows
+			end
+			return st
+		end
+	end
 
 	state.blocks[id] = {
 		first = spec.first,

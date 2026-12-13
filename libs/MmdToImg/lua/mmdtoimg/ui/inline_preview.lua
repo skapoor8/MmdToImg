@@ -4,6 +4,7 @@ local Component = require("mmdtoimg.ui.component")
 local InlineView = require("mmdtoimg.ui.inline_view")
 local ScrollGuard = require("mmdtoimg.ui.scroll_guard")
 local fence = require("mmdtoimg.utils.fence")
+local outputs = require("mmdtoimg.utils.outputs")
 local png = require("mmdtoimg.utils.png")
 local theme_util = require("mmdtoimg.utils.theme")
 
@@ -404,6 +405,9 @@ local InlinePreview = Component.define({
 				else
 					s.rendering[render_key] = { display }
 					s.plugin.render(base .. ".mmd", function(err)
+						if not err then
+							outputs.prune_cache(dir, 80)
+						end
 						local callbacks = s.rendering[render_key] or {}
 						s.rendering[render_key] = nil
 						for _, callback in ipairs(callbacks) do

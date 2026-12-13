@@ -17,12 +17,26 @@ bdd.describe("Given Viewport math for image_viewer", function()
 			assert(zoomed.zoom == 8)
 		end)
 
-		bdd.it("when zooming below 1.0, then zoom clamps to 1.0", function()
+		bdd.it("when zooming below min_zoom, then zoom clamps to min_zoom (0.25)", function()
 			-- Act
-			local zoomed = Viewport.zoom_by(state, 0.25)
+			local zoomed = Viewport.zoom_by(state, 0.05)
 
 			-- Assert
-			assert(zoomed.zoom == 1.0)
+			assert(zoomed.zoom == 0.25)
+		end)
+
+		bdd.it("when zooming out to 50%, then destination grid shrinks while keeping the full source image", function()
+			-- Arrange
+			local fit = Viewport.crop_rect(state)
+
+			-- Act
+			local shrunk = Viewport.zoom_by(state, 0.5)
+			local rect = Viewport.crop_rect(shrunk)
+
+			-- Assert
+			assert(shrunk.zoom == 0.5)
+			assert(rect.x == 0 and rect.y == 0 and rect.w == 2000 and rect.h == 1000)
+			assert(rect.dst_cols < fit.dst_cols and rect.dst_rows < fit.dst_rows)
 		end)
 
 		bdd.it("when panning at fit zoom, then crop_rect stays within image bounds", function()

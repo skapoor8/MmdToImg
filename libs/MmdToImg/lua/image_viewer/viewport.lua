@@ -26,6 +26,8 @@ local function compute_scales(state)
 end
 
 local function clamp_state(state)
+	local min_zoom = clamp(state.min_zoom or 0.25, 0.1, 1.0)
+	local max_zoom = math.max(1, state.max_zoom or 8)
 	local next_state = {
 		img_w = math.max(1, round(state.img_w)),
 		img_h = math.max(1, round(state.img_h)),
@@ -33,8 +35,9 @@ local function clamp_state(state)
 		view_rows = math.max(1, round(state.view_rows)),
 		cell_w = math.max(1, state.cell_w or 9),
 		cell_h = math.max(1, state.cell_h or 18),
-		max_zoom = math.max(1, state.max_zoom or 8),
-		zoom = clamp(state.zoom or 1.0, 1.0, math.max(1, state.max_zoom or 8)),
+		min_zoom = min_zoom,
+		max_zoom = max_zoom,
+		zoom = clamp(state.zoom or 1.0, min_zoom, max_zoom),
 		cx = state.cx ~= nil and state.cx or 0.5,
 		cy = state.cy ~= nil and state.cy or 0.5,
 	}
@@ -80,6 +83,7 @@ function M.new(img_w, img_h, view_cols, view_rows, cell_w, cell_h, opts)
 		view_rows = view_rows,
 		cell_w = cell_w,
 		cell_h = cell_h,
+		min_zoom = opts.min_zoom or 0.25,
 		max_zoom = opts.max_zoom or 8,
 		zoom = 1.0,
 		cx = 0.5,
@@ -157,10 +161,13 @@ end
 
 function M.status(state)
 	local clamped = clamp_state(state)
+	local _, _, _, _, vis_w, vis_h = compute_scales(clamped)
 	return {
 		zoom_pct = round(clamped.zoom * 100),
 		pan_x_pct = round(clamped.cx * 100),
 		pan_y_pct = round(clamped.cy * 100),
+		can_pan_x = vis_w < clamped.img_w - 1,
+		can_pan_y = vis_h < clamped.img_h - 1,
 	}
 end
 

@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import {
   copyFileSync,
   existsSync,
@@ -1020,6 +1021,8 @@ describe('Given a Markdown buffer in a wide window (160x48)', () => {
       conceal,
     })
     writeFileSync(join(dir, 'rendered-buffer.snapshot.txt'), snapshot, 'utf8')
+    const telemetry = await captureViewportTelemetry(editor, 'wide-wrapped-inline')
+    await captureViewportScreenshot(editor, dir, 'viewport-screenshot', telemetry)
   })
 
   describe('When an inline Mermaid block renders', () => {
@@ -1160,47 +1163,119 @@ describe('Given a Markdown buffer with rendered diagrams and :MmdToImgView', () 
       // Assert
       expect(puts.length).toBeGreaterThanOrEqual(1)
       const first = puts[puts.length - 1]!
-      expect(first.x).toBe(0)
-      expect(first.y).toBe(0)
-      expect(first.w).toBeGreaterThan(0)
-      expect(first.h).toBeGreaterThan(0)
+      expect(first.c).toBeGreaterThan(0)
+      expect(first.r).toBeGreaterThan(0)
     })
   })
 
   describe('Given an open modal viewer (converged state)', () => {
+    const outDir = join(outputsRoot, 'modal-zoom-pan')
+    const stepTelemetry: Record<string, unknown>[] = []
     let imgIdBeforeClose = 0
     let hiresZoomBefore = 0
     let hiresCxBefore = 0
 
-    it('when pressing + then l and j, then Kitty a=p payloads narrow w and h, shift x and y, and update the HUD title', async () => {
+    const saveCurrentModalFrame = async (editor: ReturnType<typeof getEditor>, filename: string, stepName: string) => {
+      mkdirSync(outDir, { recursive: true })
+      const info = await editor.lua<{
+        pngPath?: string
+        magickFile?: string
+        rgbaSize?: { w: number; h: number }
+        rect?: { x: number; y: number; w: number; h: number; dst_cols: number; dst_rows: number }
+        title?: string
+        zoomPct?: number
+        cx?: number
+        cy?: number
+        imgW?: number
+        imgH?: number
+      }>(`
+        local viewer = require("mmdtoimg").viewer
+        local a = viewer.modal.active
+        local st = a and a.vp and viewer.viewport.status(a.vp) or nil
+        return {
+          pngPath = a and a.png_path or nil,
+          magickFile = a and a.magick_file or nil,
+          rgbaSize = a and a.last_rgba_size or nil,
+          rect = a and a.last_rect or nil,
+          title = a and a.title or nil,
+          zoomPct = st and st.zoom_pct or nil,
+          cx = a and a.vp and a.vp.cx or nil,
+          cy = a and a.vp and a.vp.cy or nil,
+          imgW = a and a.vp and a.vp.img_w or nil,
+          imgH = a and a.vp and a.vp.img_h or nil,
+        }
+      `)
+      const dest = join(outDir, filename)
+      if (info.magickFile && info.magickFile.endsWith('.rgba') && info.rgbaSize && existsSync(info.magickFile)) {
+        spawnSync('magick', [
+          '-size',
+          `${info.rgbaSize.w}x${info.rgbaSize.h}`,
+          '-depth',
+          '8',
+          `rgba:${info.magickFile}`,
+          dest,
+        ])
+      } else if (info.magickFile && existsSync(info.magickFile)) {
+        copyFileSync(info.magickFile, dest)
+      } else if (info.pngPath && existsSync(info.pngPath)) {
+        copyFileSync(info.pngPath, dest)
+      }
+      stepTelemetry.push({ step: stepName, file: filename, ...info })
+      return info
+    }
+
+    it('when pressing +, l, and h, then viewport zooms and pans right and left via fast in-memory RGBA crop and saves visual PNGs', async () => {
       // Arrange
       const editor = getEditor()
-      const beforePuts = (await getTerminalRequests(editor)).filter((r) => r.a === 'p' && r.U === 1)
-      const initialPut = beforePuts[beforePuts.length - 1]!
-
-      // Act
-      await editor.keys('+++lj')
+      rmSync(outDir, { recursive: true, force: true })
+      mkdirSync(outDir, { recursive: true })
       await waitFor(
-        'modal zoom and pan processed',
-        () => getModalState(editor),
-        (state) => state.open && (state.zoomPct ?? 100) > 150,
+        'initial RGBA buffer decoded',
+        () => editor.lua<boolean>('return require("mmdtoimg").viewer.modal.active.rgba_buf ~= nil'),
+        (ready) => ready === true,
       )
-      const afterPuts = (await getTerminalRequests(editor)).filter((r) => r.a === 'p' && r.U === 1)
-      const latestPut = afterPuts[afterPuts.length - 1]!
+      await saveCurrentModalFrame(editor, '01-fit.png', 'fit')
+
+      // Act: zoom in with +++
+      await editor.keys('+++')
+      await waitFor(
+        'modal zoomed',
+        () => getModalState(editor),
+        (state) => state.open && (state.zoomPct ?? 100) > 200,
+      )
+      const zoomedInfo = await saveCurrentModalFrame(editor, '02-zoomed.png', 'zoomed')
+
+      // Act: pan right with l
+      await editor.keys('l')
+      await waitFor(
+        'panned right',
+        () => editor.lua<number>('return require("mmdtoimg").viewer.modal.active.last_rect.x'),
+        (x) => x > (zoomedInfo.rect?.x ?? 0),
+      )
+      const rightInfo = await saveCurrentModalFrame(editor, '03-panned-right.png', 'panned-right')
+
+      // Act: pan left with h
+      await editor.keys('h')
+      await waitFor(
+        'panned left',
+        () => editor.lua<number>('return require("mmdtoimg").viewer.modal.active.last_rect.x'),
+        (x) => x < (rightInfo.rect?.x ?? 0),
+      )
+      const leftInfo = await saveCurrentModalFrame(editor, '04-panned-left.png', 'panned-left')
+
       const modal = await getModalState(editor)
       hiresZoomBefore = modal.zoomPct ?? 100
       hiresCxBefore = modal.cx ?? 0.5
 
-      const outDir = join(outputsRoot, 'modal-zoom-pan')
-      mkdirSync(outDir, { recursive: true })
-      const events = await getProtocolEvents(editor)
-      writeFileSync(join(outDir, 'protocol-events.json'), `${JSON.stringify(events, null, 2)}\n`, 'utf8')
-
       // Assert
-      expect(latestPut.w!).toBeLessThan(initialPut.w!)
-      expect(latestPut.h!).toBeLessThanOrEqual(initialPut.h!)
-      expect(latestPut.x!).toBeGreaterThan(0)
+      expect(zoomedInfo.rect!.w).toBeLessThan(modal.imgW!)
+      expect(rightInfo.rect!.x).toBeGreaterThan(zoomedInfo.rect!.x)
+      expect(leftInfo.rect!.x).toBeLessThan(rightInfo.rect!.x)
       expect(modal.title).toContain(`${modal.zoomPct}%`)
+      expect(existsSync(join(outDir, '01-fit.png'))).toBe(true)
+      expect(existsSync(join(outDir, '02-zoomed.png'))).toBe(true)
+      expect(existsSync(join(outDir, '03-panned-right.png'))).toBe(true)
+      expect(existsSync(join(outDir, '04-panned-left.png'))).toBe(true)
     })
 
     it('when the background hi-res render finishes, then the modal swaps to the higher-resolution PNG while preserving zoom and focal center', async () => {
@@ -1209,51 +1284,80 @@ describe('Given a Markdown buffer with rendered diagrams and :MmdToImgView', () 
 
       // Act
       await waitFor(
-        'hi-res viewer render completes',
-        () => getModalState(editor),
-        (state) => state.open && state.loadingHires === false,
+        'hi-res viewer render and RGBA decode complete',
+        () =>
+          editor.lua<{ open: boolean; loading: boolean; hasRgba: boolean }>(`
+            local a = require("mmdtoimg").viewer.modal.active
+            if not a or a.closed then return { open = false, loading = false, hasRgba = false } end
+            return { open = true, loading = a.loading_hires == true, hasRgba = a.rgba_buf ~= nil and a.rgba_src == a.png_path }
+          `),
+        (st) => st.open && !st.loading && st.hasRgba,
         60000,
       )
+      await saveCurrentModalFrame(editor, '05-hires-zoomed.png', 'hires-zoomed')
       const modal = await getModalState(editor)
 
       // Assert
       expect(modal.pngPath).toContain('/viewer/')
+      expect(modal.imgW).toBeGreaterThan(2000)
       expect(modal.zoomPct).toBe(hiresZoomBefore)
       expect(Math.abs((modal.cx ?? 0.5) - hiresCxBefore)).toBeLessThan(0.05)
+      expect(existsSync(join(outDir, '05-hires-zoomed.png'))).toBe(true)
     })
 
-    it('when pressing 0, then Kitty a=p resets to the full source rectangle at fit zoom', async () => {
+    it('when pressing f and then -, then viewport resets to 100% and zooms out cleanly below 100%', async () => {
       // Arrange
       const editor = getEditor()
 
-      // Act
-      await editor.keys('0')
+      // Act: reset to 100% with f
+      await editor.keys('f')
       await waitFor(
-        'modal zoom reset to 100%',
+        'modal zoom reset to 100% via f',
         () => getModalState(editor),
         (state) => state.open && state.zoomPct === 100,
       )
-      const puts = (await getTerminalRequests(editor)).filter((r) => r.a === 'p' && r.U === 1)
-      const latest = puts[puts.length - 1]!
+      const resetInfo = await saveCurrentModalFrame(editor, '06-reset-f.png', 'reset-f')
+
+      // Act: zoom out below 100% with -
+      await editor.keys('-')
+      await waitFor(
+        'modal zoomed out below 100%',
+        () => getModalState(editor),
+        (state) => state.open && (state.zoomPct ?? 100) < 100,
+      )
+      const zoomedOutInfo = await saveCurrentModalFrame(editor, '07-zoomed-out.png', 'zoomed-out')
       const modal = await getModalState(editor)
       imgIdBeforeClose = modal.kittyImgId ?? 0
 
+      const events = await getProtocolEvents(editor)
+      writeFileSync(join(outDir, 'protocol-events.json'), `${JSON.stringify(events, null, 2)}\n`, 'utf8')
+      writeFileSync(join(outDir, 'steps-telemetry.json'), `${JSON.stringify(stepTelemetry, null, 2)}\n`, 'utf8')
+
       // Assert
-      expect(latest.x).toBe(0)
-      expect(latest.y).toBe(0)
-      expect(latest.w).toBe(modal.imgW)
-      expect(latest.h).toBe(modal.imgH)
+      expect(resetInfo.rect!.x).toBe(0)
+      expect(resetInfo.rect!.y).toBe(0)
+      expect(resetInfo.rect!.w).toBe(modal.imgW)
+      expect(resetInfo.rect!.h).toBe(modal.imgH)
+      expect(zoomedOutInfo.zoomPct!).toBeLessThan(100)
+      expect(zoomedOutInfo.rect!.dst_cols).toBeLessThan(resetInfo.rect!.dst_cols)
+      expect(zoomedOutInfo.rect!.dst_rows).toBeLessThan(resetInfo.rect!.dst_rows)
+      expect(existsSync(join(outDir, '06-reset-f.png'))).toBe(true)
+      expect(existsSync(join(outDir, '07-zoomed-out.png'))).toBe(true)
     })
 
     describe('When pressing q', () => {
+      let sentAfterClose = true
+
       beforeAll(async () => {
         const editor = getEditor()
+        await editor.lua('_G.__mmd_e2e_modal_img = require("mmdtoimg").viewer.modal.active.kitty_img')
         await editor.keys('q')
         await waitFor(
           'modal closed',
           () => getModalState(editor),
           (state) => !state.open,
         )
+        sentAfterClose = await editor.lua<boolean>('return _G.__mmd_e2e_modal_img.sent == true')
       })
 
       it('then the floating window closes', async () => {
@@ -1268,19 +1372,8 @@ describe('Given a Markdown buffer with rendered diagrams and :MmdToImgView', () 
         expect(dels.length).toBeGreaterThanOrEqual(1)
       })
 
-      it('then img.sent resets to false', async () => {
-        const editor = getEditor()
-        const sent = await editor.lua<boolean>(
-          `
-          local id = ...
-          for _, img in pairs(_G.__mmd_e2e.images) do
-            if img.id == id then return img.sent end
-          end
-          return true
-        `,
-          imgIdBeforeClose,
-        )
-        expect(sent).toBe(false)
+      it('then img.sent resets to false', () => {
+        expect(sentAfterClose).toBe(false)
       })
     })
   })

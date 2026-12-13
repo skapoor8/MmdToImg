@@ -75,7 +75,7 @@ function M.snapshot(options, root)
 		end
 		settings.themes[variant] = {
 			config = config,
-			background = (config.themeVariables or {}).background or (variant == "light" and "#ffffff" or "#0f172a"),
+			background = (config.themeVariables or {}).background or (variant == "light" and "#ffffff" or "#0a0a0a"),
 		}
 	end
 	if options.puppeteer_config then
